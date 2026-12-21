@@ -237,7 +237,7 @@ timoni_edit() {
 
 # pair NAME CHECK... prints ok or FAIL and keeps going.
 pair() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name" >&2; fail=1; fi; }
-helm_flags=(-f "$FIX/helm/prod.yaml" -f "$FIX/helm/no-ingress.yaml" --name shop-api --namespace dev)
+helm_flags=(-v "$FIX/helm/prod.yaml" --helm-values "$FIX/helm/no-ingress.yaml" --helm-name shop-api --helm-namespace dev)
 fail=0
 set +e
 pair "plain yaml -> cue" to_cue plain "$FIX/plain"

@@ -65,13 +65,14 @@ func rejectRemote(dir string, seen map[string]bool) error {
 		Env         string
 	}
 	var k struct {
-		Resources, Bases, Components           []string
-		Transformers, Generators, Validators   []string
-		Configurations, Crds                   []string
-		PatchesStrategicMerge                  []string
-		OpenAPI                                map[string]string
-		Patches, PatchesJson6902, Replacements []pathField
-		ConfigMapGenerator, SecretGenerator    []generator
+		Resources, Bases, Components         []string
+		Transformers, Generators, Validators []string
+		Configurations, Crds                 []string
+		PatchesStrategicMerge                []string
+		OpenAPI                              map[string]string
+		Patches, Replacements                []pathField
+		PatchesJSON6902                      []pathField `json:"patchesJson6902"`
+		ConfigMapGenerator, SecretGenerator  []generator
 	}
 	if err := yaml.Unmarshal(data, &k); err != nil {
 		return fmt.Errorf("kustomize: %s: %w", dir, err)
@@ -88,7 +89,7 @@ func rejectRemote(dir string, seen map[string]bool) error {
 			entries = append(entries, p)
 		}
 	}
-	for _, p := range slices.Concat(k.Patches, k.PatchesJson6902, k.Replacements) {
+	for _, p := range slices.Concat(k.Patches, k.PatchesJSON6902, k.Replacements) {
 		if p.Path != "" {
 			entries = append(entries, p.Path)
 		}

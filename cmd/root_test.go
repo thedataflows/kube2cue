@@ -284,7 +284,11 @@ func TestRun_RendersChartAndKustomization(t *testing.T) {
 		want string
 	}{
 		"chart": {
-			args: []string{"-f", filepath.Join(dir, "prod.yaml"), "--name", "shop", "--namespace", "prod", filepath.Join(dir, "chart")},
+			args: []string{"-v", filepath.Join(dir, "prod.yaml"), "--helm-name", "shop", "--helm-namespace", "prod", filepath.Join(dir, "chart")},
+			want: `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop-cm", "namespace": "prod"}, "data": {"color": "blue"}}]`,
+		},
+		"chart long values flag": {
+			args: []string{"--helm-values", filepath.Join(dir, "prod.yaml"), "--helm-name", "shop", "--helm-namespace", "prod", filepath.Join(dir, "chart")},
 			want: `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop-cm", "namespace": "prod"}, "data": {"color": "blue"}}]`,
 		},
 		"kustomization": {
@@ -364,16 +368,18 @@ func TestHelp_groupsGenerateFlags(t *testing.T) {
 		}
 		help := stdout.String()
 		helm, kust := strings.Index(help, "\nHelm:\n"), strings.Index(help, "\nKustomize:\n")
-		if helm < 0 || kust < 0 {
-			t.Fatalf("%v: help lacks Helm or Kustomize section:\n%s", args, help)
+		if helm < 0 || kust < helm {
+			t.Fatalf("%v: help lacks Helm section before Kustomize section:\n%s", args, help)
 		}
-		for _, flag := range []string{"--values", "--name", "--namespace"} {
-			if i := strings.Index(help, flag); i < helm {
+		// A flag name ends at "=" (flag with value) or a space (switch), so a
+		// longer name such as --helm-namespace does not match --helm-name.
+		for _, flag := range []string{"-v, --helm-values=", "--helm-name=", "--helm-namespace="} {
+			if !strings.Contains(help[helm:kust], flag) {
 				t.Errorf("%v: %s is not in the Helm section:\n%s", args, flag, help)
 			}
 		}
-		if i := strings.Index(help, "--kustomize-allow-external-files"); i < kust {
-			t.Errorf("%v: --kustomize-allow-external-files is not in the Kustomize section:\n%s", args, help)
+		if !strings.Contains(help[kust:], "--kustomize-allow-external ") {
+			t.Errorf("%v: --kustomize-allow-external is not in the Kustomize section:\n%s", args, help)
 		}
 	}
 }
@@ -388,7 +394,7 @@ func TestHelp_rootListsGenerateWithConvertAlias(t *testing.T) {
 	}
 }
 
-func TestRun_KustomizeAllowExternalFiles(t *testing.T) {
+func TestRun_KustomizeAllowExternal(t *testing.T) {
 	dir := t.TempDir()
 	writeTree(t, dir, map[string]string{
 		"shared/patch.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k\ndata:\n  from: shared\n",
@@ -400,7 +406,7 @@ func TestRun_KustomizeAllowExternalFiles(t *testing.T) {
 	if err := cmd.Run("dev", []string{app}, strings.NewReader(""), &bytes.Buffer{}, &stderr); err == nil {
 		t.Fatal("want error for a patch outside the overlay without the flag")
 	}
-	for _, args := range [][]string{{"--kustomize-allow-external-files", app}, {"generate", "--kustomize-allow-external-files", app}} {
+	for _, args := range [][]string{{"--kustomize-allow-external", app}, {"generate", "--kustomize-allow-external", app}} {
 		var stdout bytes.Buffer
 		stderr.Reset()
 		if err := cmd.Run("dev", args, strings.NewReader(""), &stdout, &stderr); err != nil {

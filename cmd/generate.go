@@ -15,13 +15,13 @@ import (
 
 // GenerateCmd converts Kubernetes resources to a CUE package or a Timoni module.
 type GenerateCmd struct {
-	Timoni                      bool     `help:"Write a Timoni module directory. Requires --output."`
-	Output                      string   `short:"o" placeholder:"PATH" help:"Output file or directory. A trailing / creates a new directory. Default: stdout."`
-	Values                      []string `short:"f" placeholder:"VALUES" sep:"none" group:"helm" help:"Helm values file. Repeat to apply in order."`
-	Name                        string   `default:"release" group:"helm" help:"Helm release name."`
-	Namespace                   string   `default:"default" group:"helm" help:"Helm release namespace."`
-	KustomizeAllowExternalFiles bool     `group:"kustomize" help:"Let a Kustomization read local files outside its directory. This relaxes the local path restriction. Remote inputs stay rejected."`
-	Paths                       []string `arg:"" optional:"" help:"Input files or directories. Use - or no path for stdin."`
+	Timoni                 bool     `help:"Write a Timoni module directory. Requires --output."`
+	Output                 string   `short:"o" placeholder:"PATH" help:"Output file or directory. A trailing / creates a new directory. Default: stdout."`
+	HelmValues             []string `short:"v" placeholder:"VALUES" sep:"none" group:"helm" help:"Helm values file. Repeat to apply in order."`
+	HelmName               string   `default:"release" group:"helm" help:"Helm release name."`
+	HelmNamespace          string   `default:"default" group:"helm" help:"Helm release namespace."`
+	KustomizeAllowExternal bool     `group:"kustomize" help:"Let a Kustomization read local files outside its directory. This relaxes the local path restriction. Remote inputs stay rejected."`
+	Paths                  []string `arg:"" optional:"" help:"Input files or directories. Use - or no path for stdin."`
 }
 
 // Validate rejects flag combinations before any input is read.
@@ -44,10 +44,10 @@ func (c *GenerateCmd) Run(kctx *kong.Context, stdin io.Reader) error {
 		}
 	}
 	sources, err := input.Load(c.Paths, stdin, input.Options{
-		Values:             c.Values,
-		Name:               c.Name,
-		Namespace:          c.Namespace,
-		AllowExternalFiles: c.KustomizeAllowExternalFiles,
+		Values:             c.HelmValues,
+		Name:               c.HelmName,
+		Namespace:          c.HelmNamespace,
+		AllowExternalFiles: c.KustomizeAllowExternal,
 	})
 	if err != nil {
 		return err

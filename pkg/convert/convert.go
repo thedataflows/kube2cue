@@ -1,3 +1,4 @@
+// Package convert generates CUE, or a Timoni module, from Kubernetes YAML resources.
 package convert
 
 import (

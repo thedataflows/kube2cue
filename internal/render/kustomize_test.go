@@ -78,7 +78,9 @@ func TestKustomizeRejectsRemoteFilesWithoutRequest(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		w.Write([]byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\nspec:\n  replicas: 9\n"))
+		if _, err := w.Write([]byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\nspec:\n  replicas: 9\n")); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer srv.Close()
 	remote := srv.URL + "/file.yaml"
@@ -222,7 +224,9 @@ func TestKustomizeRejectsRemoteFilesEvenWhenExternalFilesAllowed(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		w.Write([]byte(externalPatch))
+		if _, err := w.Write([]byte(externalPatch)); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer srv.Close()
 	remote := srv.URL + "/patch.yaml"

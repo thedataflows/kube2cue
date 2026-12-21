@@ -53,8 +53,8 @@ Timoni executables.
   and use [action.Install](https://github.com/helm/helm/blob/v4.3.3/pkg/action/install.go) with
   [DryRunClient](https://github.com/helm/helm/blob/v4.3.3/pkg/action/action.go). Apply chart defaults, then the supplied
   values files in order. Fix the capabilities for the render. Take the release
-  name and namespace from `--name` and `--namespace` (defaults `release` and
-  `default`). Include CRDs. Inspect hooks separately, as
+  name and namespace from `--helm-name` and `--helm-namespace` (defaults
+  `release` and `default`). Include CRDs. Inspect hooks separately, as
   [helm template](https://github.com/helm/helm/blob/v4.3.3/pkg/cmd/template.go) does. Reject lifecycle and test hooks
   with their source and event. Treating a hook Job as a permanent resource
   would change when it runs.
@@ -71,7 +71,7 @@ Timoni executables.
   Root-only loading stays the default, because a Kustomization from an
   untrusted source can name any local file, for example `../../secrets`, and
   kube2cue would write its content into the output. The flag
-  `--kustomize-allow-external-files` (a boolean, off by default) lets the user
+  `--kustomize-allow-external` (a boolean, off by default) lets the user
   allow local files outside the root for input they trust. It does not change
   the remote-reference check, and kube2cue stays offline.
 

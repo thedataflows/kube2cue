@@ -2,6 +2,7 @@
 package output
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,12 +28,12 @@ func Write(path string, timoni bool, files map[string][]byte, stdout io.Writer) 
 
 // publishFile stages data next to path and links it into place.
 // The link fails if path exists, so user edits are never overwritten.
-func publishFile(path string, data []byte) error {
+func publishFile(path string, data []byte) (err error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".kube2cue-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { err = cleanup(err, os.Remove(tmp.Name())) }()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -45,13 +46,13 @@ func publishFile(path string, data []byte) error {
 
 // publishDir stages files in a sibling directory and renames it to dir.
 // The rename fails if dir exists and is not empty.
-func publishDir(dir string, files map[string][]byte) error {
+func publishDir(dir string, files map[string][]byte) (err error) {
 	dir = filepath.Clean(dir)
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".kube2cue-*")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { err = cleanup(err, os.RemoveAll(tmp)) }()
 	for name, data := range files {
 		path := filepath.Join(tmp, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -62,4 +63,13 @@ func publishDir(dir string, files map[string][]byte) error {
 		}
 	}
 	return os.Rename(tmp, dir)
+}
+
+// cleanup adds a staging cleanup error to a failed publish.
+// After a successful publish it drops the cleanup error, because the output is in place.
+func cleanup(err, cleanupErr error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(err, cleanupErr)
 }
