@@ -1,6 +1,6 @@
 module github.com/thedataflows/kube2cue
 
-go 1.27.0
+go 1.27.4
 
 ignore ./tmp
 

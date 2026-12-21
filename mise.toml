@@ -40,5 +40,5 @@ run = [
 
 [tasks."lint"]
 run = [
-    "mkdir -p tmp && export TMPDIR=\"$PWD/tmp\" && golangci-lint run ./... && gosec -exclude=G301,G302,G304,G306,G204,G703,G108 ./..."
+    "mkdir -p tmp && export TMPDIR=\"$PWD/tmp\" && golangci-lint run ./... && gosec -exclude-dir=tmp -exclude=G301,G302,G304,G306,G204,G703,G108 ./..."
 ]
