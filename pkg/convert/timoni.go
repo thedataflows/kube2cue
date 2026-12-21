@@ -48,10 +48,20 @@ func generateTimoni(m model) (map[string][]byte, error) {
 		"cue.mod/module.cue": []byte(timoniModule),
 		"timoni.cue":         []byte(timoniWorkflow),
 	}
+	config := tree(m.settings, func(s setting) ast.Expr {
+		if s.typ == "helm" {
+			return nil
+		}
+		return ast.NewIdent(s.typ)
+	})
+	// A shared definition can replace any parent below helm.
+	if helm := field(m.values, "helm"); helm != nil {
+		config.Elts = append(config.Elts, helm)
+	}
 	parts := map[string][]ast.Decl{
 		"values.cue":    {&ast.Field{Label: ast.NewIdent("values"), Value: tree(m.settings, concrete)}},
-		"config.cue":    {&ast.Field{Label: ast.NewIdent("#Config"), Value: tree(m.settings, func(s setting) ast.Expr { return ast.NewIdent(s.typ) })}},
-		"resources.cue": m.decls,
+		"config.cue":    {&ast.Field{Label: ast.NewIdent("#Config"), Value: config}},
+		"resources.cue": m.withImports(m.decls),
 	}
 	for name, decls := range parts {
 		f := &ast.File{Decls: append([]ast.Decl{&ast.Package{Name: ast.NewIdent("main")}}, decls...)}
@@ -76,7 +86,7 @@ func verifyTimoni(files map[string][]byte, m model) error {
 	for name, b := range files {
 		overlay[path.Join(dir, name)] = load.FromBytes(b)
 	}
-	b, err := format.Node(&ast.File{Decls: []ast.Decl{&ast.Package{Name: ast.NewIdent("main")}, valuesDecl(m.settings)}})
+	b, err := format.Node(&ast.File{Decls: []ast.Decl{&ast.Package{Name: ast.NewIdent("main")}, &ast.Field{Label: ast.NewIdent("values"), Value: m.values}}})
 	if err != nil {
 		return err
 	}

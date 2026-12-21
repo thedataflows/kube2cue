@@ -55,7 +55,8 @@ func Generate(sources []Source, timoni bool) (map[string][]byte, error) {
 
 // standard formats m as one CUE file with values and resources.
 func standard(m model) ([]byte, error) {
-	f := &ast.File{Decls: append([]ast.Decl{valuesDecl(m.settings)}, m.decls...)}
+	values := &ast.Field{Label: ast.NewIdent("values"), Value: m.values}
+	f := &ast.File{Decls: m.withImports(append([]ast.Decl{values}, m.decls...))}
 	return format.Node(f, format.Simplify())
 }
 

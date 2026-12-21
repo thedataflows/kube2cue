@@ -33,10 +33,10 @@ var timoniOverrides = []struct {
 	{"db image", `values: statefulset: db: containers: pg: image: "postgres:18"`, func(o []any) { setImage(o[2], "postgres:18") }},
 }
 
-// writeModule generates a Timoni module from fixed into a new directory.
-func writeModule(t *testing.T) string {
+// writeModule generates a Timoni module in a new directory.
+func writeModule(t *testing.T, input string) string {
 	t.Helper()
-	files, err := convert.Generate([]convert.Source{{Path: "in.yaml", Data: []byte(fixed)}}, true)
+	files, err := convert.Generate([]convert.Source{{Path: "in.yaml", Data: []byte(input)}}, true)
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -111,7 +111,7 @@ func merge(dst, src map[string]any) {
 }
 
 func TestGenerate_Timoni(t *testing.T) {
-	dir := writeModule(t)
+	dir := writeModule(t, fixed)
 
 	if got, want := timoniBuild(t, dir, ""), yamlJSON(t, fixed); !reflect.DeepEqual(got, any(want)) {
 		t.Fatalf("defaults or identities differ from input\n got: %v\nwant: %v", got, want)
@@ -143,7 +143,7 @@ func TestGenerate_TimoniCLI(t *testing.T) {
 	if _, err := exec.LookPath("timoni"); err != nil {
 		t.Skip("timoni not on PATH")
 	}
-	dir := writeModule(t)
+	dir := writeModule(t, fixed)
 	timoni := func(args ...string) []byte {
 		t.Helper()
 		cmd := exec.Command("timoni", args...)

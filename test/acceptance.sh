@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Acceptance check for ADR 0001: the six input/output pairs, plus one isolated
-# edit per target. The CLIs on PATH are the only authorities; kube2cue runs with
+# Acceptance check for ADR 0001: the six input/output pairs and isolated edits.
+# The CLIs on PATH are the only authorities; kube2cue runs with
 # an empty PATH, so it cannot call them. Run `mise run acceptance` to get the
 # versions pinned in mise.toml.
 set -euo pipefail
@@ -85,7 +85,33 @@ EOF
 cat > "$FIX/kustomize/base/kustomization.yaml" <<'EOF'
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-resources: [deployment.yaml, service.yaml]
+resources: [deployment.yaml, service.yaml, release.yaml]
+configurations: [references.yaml]
+configMapGenerator:
+- name: shop-values
+  namespace: dev
+  options:
+    labels: {reconcile.fluxcd.io/watch: Enabled}
+  literals:
+  - |
+    values.yaml=server:
+      port: 8080
+  - LOG_LEVEL=info
+EOF
+cat > "$FIX/kustomize/base/references.yaml" <<'EOF'
+nameReference:
+- kind: ConfigMap
+  version: v1
+  fieldSpecs:
+  - kind: HelmRelease
+    path: spec/valuesFrom/name
+EOF
+cat > "$FIX/kustomize/base/release.yaml" <<'EOF'
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: shop, namespace: dev}
+spec:
+  valuesFrom: [{kind: ConfigMap, name: shop-values}]
 EOF
 cat > "$FIX/kustomize/base/deployment.yaml" <<'EOF'
 apiVersion: apps/v1
@@ -223,16 +249,25 @@ to_timoni() {
 }
 
 # --- isolated edits: shop-api replicas 3, shop-web and the Service unchanged
-printf 'values: deployment: "shop-api": replicas: 3\n' > "$OUT/edit.cue"
+printf 'values: deployment: "shop-api": replicas: 3\n' > "$OUT/plain-edit.cue"
 jq 'map(if .kind == "Deployment" and .metadata.name == "shop-api" then .spec.replicas = 3 else . end)' \
-	"$OUT/plain.ref.json" > "$OUT/edit.ref.json"
+	"$OUT/plain.ref.json" > "$OUT/plain-edit.ref.json"
+
+# Use the name Kustomize wrote in the reference. Only the nested port changes.
+cm=$(jq -er '(.[] | select(.kind == "HelmRelease").spec.valuesFrom[0].name) as $name |
+	.[] | select(.kind == "ConfigMap" and .metadata.name == $name) |
+	.metadata.name | select(test("^prod-shop-values-[a-z0-9]{10}$"))' "$OUT/kustomize.ref.json")
+printf 'values: helm: dev: "%s": "values.yaml": server: port: 9090\n' "$cm" > "$OUT/kustomize-edit.cue"
+jq '(.[] | select(.kind == "ConfigMap").data["values.yaml"]) = "server:\n  port: 9090\n"' \
+	"$OUT/kustomize.ref.json" > "$OUT/kustomize-edit.ref.json"
+
 cue_edit() {
-	cue export "$OUT/plain.cue" "$OUT/edit.cue" -e resources | jq -S . > "$OUT/edit.json" &&
-	diff -u "$OUT/edit.ref.json" "$OUT/edit.json"
+	cue export "$OUT/$1.cue" "$OUT/$1-edit.cue" -e resources | jq -S . > "$OUT/edit.json" &&
+	diff -u "$OUT/$1-edit.ref.json" "$OUT/edit.json"
 }
 timoni_edit() {
-	timoni build demo "$OUT/plain-mod" -n prod -o json -f "$OUT/edit.cue" | jq -S .items > "$OUT/edit.json" &&
-	diff -u "$OUT/edit.ref.json" "$OUT/edit.json"
+	timoni build demo "$OUT/$1-mod" -n prod -o json -f "$OUT/$1-edit.cue" | jq -S .items > "$OUT/edit.json" &&
+	diff -u "$OUT/$1-edit.ref.json" "$OUT/edit.json"
 }
 
 # pair NAME CHECK... prints ok or FAIL and keeps going.
@@ -246,7 +281,9 @@ pair "kustomize -> cue" to_cue kustomize "$FIX/kustomize/overlays/prod"
 pair "kustomize -> timoni" to_timoni kustomize "$FIX/kustomize/overlays/prod"
 pair "helm -> cue" to_cue helm "$FIX/helm/shop" "${helm_flags[@]}"
 pair "helm -> timoni" to_timoni helm "$FIX/helm/shop" "${helm_flags[@]}"
-pair "plain yaml -> cue edit" cue_edit
-pair "plain yaml -> timoni edit" timoni_edit
+pair "plain yaml -> cue edit" cue_edit plain
+pair "plain yaml -> timoni edit" timoni_edit plain
+pair "Flux values -> cue edit" cue_edit kustomize
+pair "Flux values -> timoni edit" timoni_edit kustomize
 [ "$fail" = 0 ] && echo "acceptance: all checks pass"
 exit "$fail"

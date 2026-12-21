@@ -17,22 +17,23 @@ import (
 
 // model is the analyzed conversion shared by both output targets.
 type model struct {
-	objects  [][]byte   // D3 reference JSON, in order
-	locs     []string   // input location per object, parallel to objects
-	settings []setting  // editable settings, in source order
-	decls    []ast.Decl // helpers plus `resources: [...]`; refers to settings as values.<path>
+	objects  [][]byte       // D3 reference JSON, in order
+	locs     []string       // input location per object, parallel to objects
+	settings []setting      // editable settings, in source order
+	values   *ast.StructLit // editable defaults, including shared definitions
+	decls    []ast.Decl     // helpers plus `resources: [...]`; refers to settings as values.<path>
 }
 
 // setting is one typed value under `values` and the single resource field it controls.
 type setting struct {
 	path   []string // under values, e.g. {"deployment", "web", "replicas"}
-	typ    string   // CUE type: "int" or "string"
+	typ    string   // CUE scalar type, or "helm" for a YAML map
 	value  any      // rendered default
 	alt    any      // a different valid value, for the change check
 	target cue.Path // field inside resources that must follow the setting
 }
 
-// analyze decodes sources and exposes workload settings.
+// analyze decodes sources and exposes workload and Helm settings.
 func analyze(sources []Source) (model, error) {
 	objs, err := parseAll(sources)
 	if err != nil {
@@ -54,6 +55,13 @@ func analyze(sources []Source) (model, error) {
 	for i, x := range list {
 		m.settings = append(m.settings, workloadSettings(i, x, names[[2]string{str(get(x, "kind")), str(get(x, "metadata", "name"))}] > 1)...)
 	}
+	m.settings = append(m.settings, helmSettings(list)...)
+	m.values = tree(m.settings, func(s setting) ast.Expr {
+		if s.typ == "helm" {
+			return helmDefaults(concrete(s))
+		}
+		return defaultValue(concrete(s), ast.NewIdent(s.typ))
+	})
 	m.decls = []ast.Decl{&ast.Field{Label: ast.NewIdent("resources"), Value: ast.NewList(list...)}}
 	return m, nil
 }
@@ -116,13 +124,13 @@ func simplify(m *model) error {
 	if err != nil {
 		return err
 	}
-	want, err := reference(m.objects)
+	want, err := m.reference()
 	if err != nil {
 		return err
 	}
 	keep := func(undo func()) {
 		b, err := standard(*m)
-		if err == nil && len(b) < len(best) && same(cuecontext.New().CompileBytes(b), want) == nil {
+		if err == nil && len(b) < len(best) && m.same(cuecontext.New().CompileBytes(b), want) == nil {
 			best = b
 			return
 		}
@@ -141,9 +149,11 @@ func simplify(m *model) error {
 		sel.Value, pod.Value = ast.NewIdent("selectorLabels"), ast.NewIdent("selectorLabels")
 		keep(func() { obj.Elts, sel.Value, pod.Value = elts, selV, podV })
 	}
+	// Shared defaults are independent at each use, unlike references to other settings.
+	roots := ast.NewList(list, get(m.values, "helm"))
 	tried := map[string]bool{}
 	for {
-		fields := largestRepeat(list, tried)
+		fields := largestRepeat(roots, tried)
 		if fields == nil {
 			return nil
 		}
@@ -209,10 +219,10 @@ func largestRepeat(list *ast.ListLit, tried map[string]bool) []*ast.Field {
 	return groups[best]
 }
 
-// constant reports whether x holds only literal values, so it has no settings.
+// constant allows literals and generated defaults, but never a setting reference.
 func constant(x ast.Expr) bool {
 	switch x := x.(type) {
-	case *ast.BasicLit:
+	case *ast.BasicLit, *ast.BinaryExpr: // the only generated binary expressions are defaults
 		return true
 	case *ast.ListLit:
 		for _, e := range x.Elts {
@@ -240,7 +250,7 @@ func defName(decls []ast.Decl, label ast.Label) string {
 	if !ast.IsValidIdent("#" + base) {
 		base = "shared"
 	}
-	used := map[string]bool{}
+	used := map[string]bool{"#Config": true} // Timoni declares its schema in a separate file.
 	for _, d := range decls {
 		if f, ok := d.(*ast.Field); ok {
 			n, _, _ := ast.LabelName(f.Label)
@@ -261,34 +271,37 @@ func equal(a, b ast.Expr) bool {
 	return errA == nil && errB == nil && bytes.Equal(fa, fb)
 }
 
-// valuesDecl builds `values: {...}` with each setting as an overridable default.
-func valuesDecl(settings []setting) ast.Decl {
-	root := tree(settings, func(s setting) ast.Expr {
-		return ast.NewBinExpr(token.OR, &ast.UnaryExpr{Op: token.MUL, X: concrete(s)}, ast.NewIdent(s.typ))
-	})
-	return &ast.Field{Label: ast.NewIdent("values"), Value: root}
+func defaultValue(value, typ ast.Expr) ast.Expr {
+	return ast.NewBinExpr(token.OR, &ast.UnaryExpr{Op: token.MUL, X: value}, typ)
 }
 
-// tree nests the settings by path with leaf(s) as each value.
+// tree nests the settings by path, skipping settings where leaf returns nil.
 func tree(settings []setting, leaf func(setting) ast.Expr) *ast.StructLit {
 	root := ast.NewStruct()
 	for _, s := range settings {
+		value := leaf(s)
+		if value == nil {
+			continue
+		}
 		st := root
 		for _, p := range s.path[:len(s.path)-1] {
 			f := field(st, p)
 			if f == nil {
-				f = &ast.Field{Label: ast.NewStringLabel(p), Value: ast.NewStruct()}
+				f = &ast.Field{Label: ast.NewString(p), Value: ast.NewStruct()}
 				st.Elts = append(st.Elts, f)
 			}
 			st = f.Value.(*ast.StructLit)
 		}
-		st.Elts = append(st.Elts, &ast.Field{Label: ast.NewStringLabel(s.path[len(s.path)-1]), Value: leaf(s)})
+		st.Elts = append(st.Elts, &ast.Field{Label: ast.NewString(s.path[len(s.path)-1]), Value: value})
 	}
 	return root
 }
 
 // concrete returns the rendered default of s as a literal.
 func concrete(s setting) ast.Expr {
+	if s.typ == "helm" {
+		return s.value.(*ast.StructLit)
+	}
 	if s.typ == "int" {
 		return ast.NewLit(token.INT, fmt.Sprint(s.value))
 	}
@@ -299,7 +312,7 @@ func concrete(s setting) ast.Expr {
 func ref(path []string) ast.Expr {
 	var x ast.Expr = ast.NewIdent("values")
 	for _, p := range path {
-		if ast.IsValidIdent(p) {
+		if !ast.StringLabelNeedsQuoting(p) {
 			x = &ast.SelectorExpr{X: x, Sel: ast.NewIdent(p)}
 		} else {
 			x = &ast.IndexExpr{X: x, Index: ast.NewString(p)}

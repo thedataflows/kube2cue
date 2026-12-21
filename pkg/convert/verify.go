@@ -14,11 +14,11 @@ import (
 // verify checks that v exports the D3 objects as `resources` and that each
 // setting changes only its target field. Errors name field paths, not values.
 func verify(v cue.Value, m model) error {
-	want, err := reference(m.objects)
+	want, err := m.reference()
 	if err != nil {
 		return err
 	}
-	if err := same(v, want); err != nil {
+	if err := m.same(v, want); err != nil {
 		return fmt.Errorf("defaults: %w", err)
 	}
 	for _, s := range m.settings {
@@ -26,16 +26,23 @@ func verify(v cue.Value, m model) error {
 		for _, p := range s.path {
 			sels = append(sels, cue.Str(p))
 		}
-		want, err := reference(m.objects)
+		want, err := m.reference()
 		if err != nil {
 			return err
+		}
+		target := s.target.Selectors()
+		if s.typ == "helm" {
+			path, alt := helmEdit(helmData(want, s)[s.path[3]])
+			sels = append(sels, path...)
+			target = append(target, path...)
+			s.alt = alt
 		}
 		alt, err := json.Marshal(s.alt)
 		if err != nil {
 			return err
 		}
-		set(want, s.target, number(alt))
-		if err := same(v.FillPath(cue.MakePath(sels...), s.alt), want); err != nil {
+		set(want, cue.MakePath(target...), number(alt))
+		if err := m.same(v.FillPath(cue.MakePath(sels...), s.alt), want); err != nil {
 			return fmt.Errorf("setting values.%s: %w", strings.Join(s.path, "."), err)
 		}
 	}
@@ -43,15 +50,71 @@ func verify(v cue.Value, m model) error {
 }
 
 // reference decodes the D3 objects, keeping numbers exact.
-func reference(objects [][]byte) ([]any, error) {
-	out := make([]any, len(objects))
-	for i, o := range objects {
+func (m model) reference() ([]any, error) {
+	out := make([]any, len(m.objects))
+	for i, o := range m.objects {
 		out[i] = number(o)
 		if out[i] == nil {
 			return nil, fmt.Errorf("object %d: invalid JSON", i)
 		}
 	}
-	return out, nil
+	return out, m.decodeHelm(out)
+}
+
+func helmData(objects []any, s setting) map[string]any {
+	obj, _ := objects[s.target.Selectors()[0].Index()].(map[string]any)
+	data, _ := obj["data"].(map[string]any)
+	return data
+}
+
+// decodeHelm normalizes only the string fields changed by yaml.Marshal.
+func (m model) decodeHelm(objects []any) error {
+	for _, s := range m.settings {
+		if s.typ != "helm" {
+			continue
+		}
+		data, key := helmData(objects, s), s.path[3]
+		text, _ := data[key].(string)
+		values, ok := number(helmJSON(text)).(map[string]any)
+		if !ok {
+			return fmt.Errorf("resources%s: expected a YAML map in a string", s.target)
+		}
+		data[key] = values
+	}
+	return nil
+}
+
+// helmEdit picks one leaf per source, so verification does not rebuild the
+// entire output for each field of a large values document.
+func helmEdit(v any) ([]cue.Selector, any) {
+	var path []cue.Selector
+	for {
+		switch x := v.(type) {
+		case map[string]any:
+			if len(x) == 0 {
+				return append(path, cue.Str("example")), true
+			}
+			k := slices.Sorted(maps.Keys(x))[0]
+			path = append(path, cue.Str(k))
+			v = x[k]
+		case []any:
+			if len(x) == 0 {
+				return path, []any{true}
+			}
+			return path, []any{}
+		case string:
+			return path, x + "-changed"
+		case json.Number:
+			if x == "1" {
+				return path, 2
+			}
+			return path, 1
+		case bool:
+			return path, !x
+		default:
+			return path, true
+		}
+	}
 }
 
 // number decodes JSON with json.Number so integer and float stay distinct.
@@ -66,7 +129,7 @@ func number(b []byte) any {
 }
 
 // same exports v.resources and compares it with want field by field.
-func same(v cue.Value, want []any) error {
+func (m model) same(v cue.Value, want []any) error {
 	b, err := v.LookupPath(cue.ParsePath("resources")).MarshalJSON()
 	if err != nil {
 		return fmt.Errorf("export resources: %w", err)
@@ -74,6 +137,9 @@ func same(v cue.Value, want []any) error {
 	got, _ := number(b).([]any)
 	if len(got) != len(want) {
 		return fmt.Errorf("got %d resources, want %d", len(got), len(want))
+	}
+	if err := m.decodeHelm(got); err != nil {
+		return err
 	}
 	for i := range want {
 		if p := diff(got[i], want[i], fmt.Sprintf("resources[%d]", i)); p != "" {
@@ -92,6 +158,9 @@ func diff(got, want any, path string) string {
 			return path
 		}
 		for _, k := range slices.Sorted(maps.Keys(w)) {
+			if _, ok := g[k]; !ok {
+				return path + "." + k
+			}
 			if p := diff(g[k], w[k], path+"."+k); p != "" {
 				return p
 			}

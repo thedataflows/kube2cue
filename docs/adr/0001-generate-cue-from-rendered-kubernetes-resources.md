@@ -108,6 +108,18 @@ that decide which fields belong together. Apply them in this order:
    for images. If the same kind and name occur more than once, add the
    namespace: `values.<kind>.<namespace>.<name>`. Preserve
    an absent field. Do not infer settings from arbitrary strings or Secret data.
+
+   For a Flux `helm.toolkit.fluxcd.io/v2` HelmRelease, `spec.valuesFrom`
+   identifies Helm values without a flag. Match a `v1` ConfigMap by name and
+   supplied namespace. Use `valuesKey` or its default, `values.yaml`. Skip
+   nonempty `targetPath` entries because they set a single Helm value. Leave
+   missing or invalid sources and unrelated data unchanged.
+
+   Expose each referenced YAML map once as nested defaults at
+   `values.helm.<namespace>.<configmap-name>.<data-key>`. Use `""` for an
+   omitted namespace. Key by source because several releases can read one
+   entry, but identical maps in different entries must stay independent.
+   Use CUE `yaml.Marshal` to keep the ConfigMap data field a string.
 2. Find repeated subtrees using sorted map keys, typed scalar values and ordered
    lists. Confirm an exact match before replacing an occurrence. Within one
    workload, identical selector labels and Pod labels can use a local binding.
@@ -159,6 +171,10 @@ Retain scalar types, field presence, resource count and array order. For each
 setting, test a different valid value. Compare the actual changes with the
 intended paths. A correct default alone cannot detect linked settings.
 
+Only for the ConfigMap entries exposed under `values.helm`, compare the
+decoded YAML maps because `yaml.Marshal` can change the text. Compare all
+other strings exactly. A nested edit must change only its source entry.
+
 Keep diagnostics on stderr. On failure, return a nonzero status with a source
 location and field path where available. Do not print secret values. Reject
 empty input and output collisions. Stage file or directory output before
@@ -192,7 +208,10 @@ Secrets, so treat them as sensitive.
    built binary without upstream CLIs on its search path. Use the tools from `mise.toml`
    separately to check the outputs. Publish the tested versions and examples
    in the README only after all six input and output pairs pass.
-   `test/acceptance.sh` runs the six pairs and one isolated edit per target.
+   `test/acceptance.sh` runs the six pairs and checks two isolated edits per
+   target: a Deployment replica count and a server port in Flux Helm values.
+   The Flux check verifies that the ConfigMap keeps its Kustomize hash suffix
+   and watch label and that the HelmRelease still references the same name.
    `mise.toml` sets tool versions by major and minor only; the versions named above are the tested ones. The `acceptance` CI job runs
    `mise run acceptance`.
 
@@ -210,6 +229,10 @@ Secrets, so treat them as sensitive.
   and patch history. A new render does not merge edits to generated files.
 - Fixed identities can collide across Timoni instances. Offline conversion
   excludes charts and overlays that require external services or programs.
+- Rewriting Helm values loses YAML comments and can change formatting. D5
+  keeps the ConfigMap name and hash suffix, the HelmRelease reference and
+  any existing Flux watch label. A data change under a fixed name does not
+  guarantee immediate reconciliation.
 - Go dependencies increase binary size and can require coordinated upgrades.
   Compatibility tests must cover the selected versions together.
 

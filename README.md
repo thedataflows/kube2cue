@@ -16,6 +16,7 @@ kube2cue renders its input once, then writes the result as CUE. It needs no `hel
 - Reads plain YAML (stdin, files, directories), local Helm charts and local Kustomizations.
 - Writes a CUE package (`resources` list) or a Timoni module.
 - Adds settings for the replica count and container images of Deployments and StatefulSets, and removes repeated structure.
+- Makes Helm values in ConfigMaps editable when a Flux HelmRelease references them.
 - Checks the generated CUE against the input before it writes anything.
 
 ## Installation
@@ -142,7 +143,15 @@ echo 'values: deployment: web: replicas: 3' > override.cue
 cue export app.cue override.cue -e resources
 ```
 
-A setting has the key `values.<kind>.<name>`. If the input has the same kind and name in more than one namespace, the key is `values.<kind>.<namespace>.<name>`.
+A workload setting has the key `values.<kind>.<name>`. If the input has the same kind and name in more than one namespace, the key is `values.<kind>.<namespace>.<name>`.
+
+### Flux Helm values
+
+Include the Flux `helm.toolkit.fluxcd.io/v2` HelmRelease and its `v1` ConfigMap in the same input. kube2cue matches `spec.valuesFrom` by name and namespace without a flag. It reads the YAML map in `data["values.yaml"]` or the key named by `valuesKey`. It skips Secrets, references with a nonempty `targetPath`, missing sources and invalid maps.
+
+In CUE or Timoni, edit `values.helm.<namespace>.<configmap-name>.<data-key>`. For example, edit `values.helm.shop["web-config"]["values.yaml"].image.tag`. Releases that reference the same key share one setting. Use `""` for the namespace if both resources omit it.
+
+kube2cue writes the map back as a YAML string. Comments are lost and formatting can change. The ConfigMap name, including any hash suffix, stays fixed. kube2cue keeps the reference and any existing `reconcile.fluxcd.io/watch` label. A data change alone does not guarantee immediate Flux reconciliation.
 
 ### Timoni module
 
@@ -193,7 +202,6 @@ The script uses the tools it finds on `PATH`. kube2cue itself runs with an empty
 - **Fixed names.** Resources keep the names and namespaces from the render. The Timoni instance name and namespace do not rename or move them. Two instances of one module can collide.
 - **Offline.** kube2cue does not contact a cluster, fetch chart dependencies or run external programs. Put chart dependencies in the chart first. A chart with a missing declared dependency fails with a message to vendor it (`helm dependency build`). It rejects Helm charts that render hooks. For Kustomize, it rejects a missing or non-local path in `resources`, `bases`, `components`, `transformers`, `generators`, `validators`, `configurations`, `crds`, `openapi.path`, `patches`, `patchesJson6902`, `replacements` and the deprecated `patchesStrategicMerge`, and in the file and env inputs of `configMapGenerator` and `secretGenerator`. Inline patch YAML is allowed. This is a check of these fields, not a sandbox. Other fields are not checked. `--kustomize-allow-external` allows only trusted local files outside the Kustomization root. It does not allow remote sources, and kube2cue stays offline.
 - **One render.** The output has only the resources of the selected render. Unused values, templates and patches are lost. A new run does not merge edits to earlier output. It does not overwrite an existing output file.
-- **Few settings.** Only replicas and container images of Deployments and StatefulSets become settings.
 - **Secrets.** Generated files can contain Secret data. Treat them as sensitive.
 
 ## License
