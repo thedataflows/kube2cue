@@ -35,8 +35,7 @@ func publishFile(path string, data []byte) (err error) {
 	}
 	defer func() { err = cleanup(err, os.Remove(tmp.Name())) }()
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
+		return errors.Join(err, tmp.Close())
 	}
 	if err := tmp.Close(); err != nil {
 		return err
