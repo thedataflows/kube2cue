@@ -19,6 +19,22 @@ kube2cue renders its input once, then writes the result as CUE. It needs no `hel
 - Makes Helm values in ConfigMaps editable when a Flux HelmRelease references them.
 - Checks the generated CUE against the input before it writes anything.
 
+```text
+Plain Kubernetes YAML (stdin, files, directories) ──┐
+Local Helm chart + values → render locally ─────────┤
+Kustomize overlay         → build locally ──────────┤
+  ┌─────────────────────────────────────────────────┘
+  ↓
+One Kubernetes resource list
+  ↓ Add editable settings
+  ↓ Share repeated structures only if this reduces the CUE size
+  ↓ Check the defaults and one edit per setting
+  │
+  │ kube2cue writes                        You run separately
+  ├─→ CUE (-o app.cue): values, resources  → cue export app.cue -e resources
+  └─→ Timoni module (--timoni -o module/)  → timoni build demo ./module -n prod
+```
+
 ## Installation
 
 ### From a release (recommended)
@@ -146,6 +162,21 @@ cue export app.cue override.cue -e resources
 A workload setting has the key `values.<kind>.<name>`. If the input has the same kind and name in more than one namespace, the key is `values.<kind>.<namespace>.<name>`.
 
 ### Flux Helm values
+
+This example shows the rendered ConfigMap name `web-config` without its hash suffix for readability. The HelmRelease reference must match the full rendered name.
+
+```text
+Kustomize configMapGenerator → creates web-config in shop
+HelmRelease.spec.valuesFrom  → references web-config in shop
+  ↓
+ConfigMap data["values.yaml"] is a YAML string
+  ↓ kube2cue reads the YAML map
+values.helm.shop["web-config"]["values.yaml"]  ← edit image.tag here
+  ↓ yaml.Marshal
+ConfigMap data["values.yaml"] is a string again
+  ↓ The HelmRelease still references web-config
+After you apply the resources, Flux renders the chart, not kube2cue.
+```
 
 Include the Flux `helm.toolkit.fluxcd.io/v2` HelmRelease and its `v1` ConfigMap in the same input. kube2cue matches `spec.valuesFrom` by name and namespace without a flag. It reads the YAML map in `data["values.yaml"]` or the key named by `valuesKey`. It skips Secrets, references with a nonempty `targetPath`, missing sources and invalid maps.
 
