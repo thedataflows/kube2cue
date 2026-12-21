@@ -214,10 +214,10 @@ kube2cue --kustomize-allow-external ./overlays/prod > prod.cue
 
 | Tool | Tested version |
 | --- | --- |
-| CUE (`cue export`) | v0.18.0 |
-| Timoni (`mod vet`, `build`) | v0.38.0 |
-| Helm (`template --include-crds`) | v4.3.3 |
-| Kustomize (`build`) | v5.8.3 |
+| CUE (`cue export`) | v0.18 |
+| Timoni (`mod vet`, `build`) | v0.38 |
+| Helm (`template --include-crds`) | v4.3 |
+| Kustomize (`build`) | v5.8 |
 
 `mise.toml` sets only the major and minor version of each tool (for example, `cue = '0.18'`), so a patch release can differ from the table. In a project you trust, run `mise trust` once. Then run:
 
