@@ -1,0 +1,173 @@
+---
+type: README
+title: kube2cue
+description: Convert rendered Kubernetes resources to editable CUE or a Timoni module.
+tags: [kube2cue, kubernetes, cue, timoni]
+---
+
+# kube2cue
+
+A CLI tool to convert Kubernetes resources into editable [CUE](https://cuelang.org) files or [Timoni](https://timoni.sh) modules.
+
+kube2cue renders its input once, then writes the result as CUE. It needs no `helm`, `kustomize`, `cue` or `timoni` program. See [ADR 0001](docs/adr/0001-generate-cue-from-rendered-kubernetes-resources.md) for the design.
+
+## Features
+
+- Reads plain YAML (stdin, files, directories), local Helm charts and local Kustomizations.
+- Writes a CUE package (`resources` list) or a Timoni module.
+- Adds settings for the replica count and container images of Deployments and StatefulSets, and removes repeated structure.
+- Checks the generated CUE against the input before it writes anything.
+
+## Installation
+
+### From a release (recommended)
+
+Run the installer with `curl | bash`. It resolves the **latest** release, verifies the SHA-256 checksum, and installs the binary to `~/.local/bin`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thedataflows/kube2cue/main/install.sh | bash
+```
+
+Pin a specific release, or install somewhere else:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thedataflows/kube2cue/main/install.sh | bash -s v0.1.0
+curl -fsSL https://raw.githubusercontent.com/thedataflows/kube2cue/main/install.sh | kube2cue_BINDIR=/usr/local/bin bash
+```
+
+From a clone, run it directly: `./install.sh [version]`. It needs `curl`, `tar`, and `sha256sum`, and supports Linux on `amd64`/`arm64`. Each release ships prebuilt binaries with an SHA-256 checksum.
+
+### From source
+
+With [Go](https://go.dev) 1.27 or newer:
+
+```bash
+go install github.com/thedataflows/kube2cue@latest
+```
+
+## Usage
+
+```text
+kube2cue [convert] [<paths> ...] [flags]
+kube2cue version
+```
+
+`convert` is the default command. Put flags before the paths. With no path, or with `-`, kube2cue reads stdin. Run `kube2cue -h` or `kube2cue convert -h` for the full list.
+
+| Flag | Meaning |
+| --- | --- |
+| `--timoni` | Write a Timoni module. Needs `--output`. |
+| `-o`, `--output=PATH` | Output file or directory. A trailing `/` creates a new directory. Default: stdout. |
+| `-f`, `--values=FILE` | Helm values file. Repeat to apply in order. |
+| `--name=release` | Helm release name. |
+| `--namespace=default` | Helm release namespace. |
+| `--log-level`, `--log-format` | Log level (`trace` to `error`, default `info`) and format (`console`, `json`). Env: `LOG_LEVEL`, `LOG_FORMAT`. |
+| `--no-color` | Disable colored logs. Env: `NO_COLOR`. |
+| `--p-prof`, `--p-prof-listen-on` | Start a pprof server (default `127.0.0.1:6060`). |
+
+Other flags also read `K2C_<FLAG>` variables, for example `K2C_OUTPUT`. kube2cue loads `.env`, `.local.env` and `.dev.env` from the current directory. Generated CUE goes to stdout. Logs and errors go to stderr.
+
+### Plain YAML to CUE
+
+```bash
+kube2cue app.yaml > app.cue
+```
+
+For a Deployment `web` and a Service `web` in namespace `shop`, the output is:
+
+```cue
+values: deployment: web: {
+	replicas: *2 | int
+	containers: web: image: *"nginx:1.27" | string
+}
+resources: [
+	{
+		apiVersion: "apps/v1"
+		kind:       "Deployment"
+		metadata:   #metadata
+		spec: {
+			replicas: values.deployment.web.replicas
+			selector: matchLabels: app: "web"
+			template: {
+				metadata: labels: app: "web"
+				spec: containers: [{
+					image: values.deployment.web.containers.web.image
+					name:  "web"
+				}]
+			}
+		}
+	},
+	{
+		apiVersion: "v1"
+		kind:       "Service"
+		metadata:   #metadata
+		spec: {
+			ports: [{port: 80}]
+			selector: app: "web"
+		}
+	}
+]
+#metadata: {
+	name:      "web"
+	namespace: "shop"
+}
+```
+
+Edit `values` in the file, or override it from a second file:
+
+```bash
+echo 'values: deployment: web: replicas: 3' > override.cue
+cue export app.cue override.cue -e resources
+```
+
+A setting has the key `values.<kind>.<name>`. If the input has the same kind and name in more than one namespace, the key is `values.<kind>.<namespace>.<name>`.
+
+### Timoni module
+
+```bash
+kube2cue --timoni -o module/ app.yaml
+timoni build demo ./module -n prod
+```
+
+The module has `timoni.cue`, `values.cue`, `config.cue`, `resources.cue` and `cue.mod/module.cue`.
+
+### Helm chart and Kustomize overlay
+
+```bash
+kube2cue -f prod.yaml -f no-ingress.yaml --name shop --namespace prod ./chart > shop.cue
+kube2cue ./overlays/prod > prod.cue
+```
+
+If a directory holds more than one chart or Kustomization, kube2cue lists them on stderr and stops. Pass the path of the one you want.
+
+## Tested versions
+
+`test/acceptance.sh` converts plain YAML, a Kustomize overlay and a Helm chart to both targets. It compares the result with these tools:
+
+| Tool | Tested version |
+| --- | --- |
+| CUE (`cue export`) | v0.18.0 |
+| Timoni (`mod vet`, `build`) | v0.38.0 |
+| Helm (`template --include-crds`) | v4.3.3 |
+| Kustomize (`build`) | v5.8.3 |
+
+`mise.toml` sets only the major and minor version of each tool (for example, `cue = '0.18'`), so a patch release can differ from the table. In a project you trust, run `mise trust` once. Then run:
+
+```bash
+mise install go cue timoni helm kustomize jq
+mise run acceptance
+```
+
+The script uses the tools it finds on `PATH`. kube2cue itself runs with an empty `PATH` during the check. The `acceptance` CI job installs the same tools with mise and runs the same task.
+
+## Limitations
+
+- **Fixed names.** Resources keep the names and namespaces from the render. The Timoni instance name and namespace do not rename or move them. Two instances of one module can collide.
+- **Offline.** kube2cue does not contact a cluster, fetch chart dependencies or run external programs. Put chart dependencies in the chart first. A chart with a missing declared dependency fails with a message to vendor it (`helm dependency build`). It rejects Helm charts that render hooks. For Kustomize, it rejects a missing or non-local path in `resources`, `bases`, `components`, `transformers`, `generators`, `validators`, `configurations`, `crds`, `openapi.path`, `patches`, `patchesJson6902`, `replacements` and the deprecated `patchesStrategicMerge`, and in the file and env inputs of `configMapGenerator` and `secretGenerator`. Inline patch YAML is allowed. This is a check of these fields, not a sandbox. Other fields are not checked.
+- **One render.** The output has only the resources of the selected render. Unused values, templates and patches are lost. A new run does not merge edits to earlier output. It does not overwrite an existing output file.
+- **Few settings.** Only replicas and container images of Deployments and StatefulSets become settings.
+- **Secrets.** Generated files can contain Secret data. Treat them as sensitive.
+
+## License
+
+[MIT License](LICENSE)

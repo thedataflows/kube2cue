@@ -1,0 +1,347 @@
+package convert
+
+import (
+	"bytes"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/cuecontext"
+	"cuelang.org/go/cue/format"
+	"cuelang.org/go/cue/literal"
+	"cuelang.org/go/cue/token"
+	cuejson "cuelang.org/go/encoding/json"
+)
+
+// model is the analyzed conversion shared by both output targets.
+type model struct {
+	objects  [][]byte   // D3 reference JSON, in order
+	locs     []string   // input location per object, parallel to objects
+	settings []setting  // editable settings, in source order
+	decls    []ast.Decl // helpers plus `resources: [...]`; refers to settings as values.<path>
+}
+
+// setting is one typed value under `values` and the single resource field it controls.
+type setting struct {
+	path   []string // under values, e.g. {"deployment", "web", "replicas"}
+	typ    string   // CUE type: "int" or "string"
+	value  any      // rendered default
+	alt    any      // a different valid value, for the change check
+	target cue.Path // field inside resources that must follow the setting
+}
+
+// analyze decodes sources and exposes workload settings.
+func analyze(sources []Source) (model, error) {
+	objs, err := parseAll(sources)
+	if err != nil {
+		return model{}, err
+	}
+	m := model{}
+	list := make([]ast.Expr, 0, len(objs))
+	names := map[[2]string]int{} // kind and name; more than one means several namespaces
+	for _, o := range objs {
+		x, err := cuejson.Extract(o.loc, o.json)
+		if err != nil {
+			return model{}, fmt.Errorf("%s: %w", o.loc, err)
+		}
+		m.objects = append(m.objects, o.json)
+		m.locs = append(m.locs, o.loc)
+		list = append(list, x)
+		names[[2]string{str(get(x, "kind")), str(get(x, "metadata", "name"))}]++
+	}
+	for i, x := range list {
+		m.settings = append(m.settings, workloadSettings(i, x, names[[2]string{str(get(x, "kind")), str(get(x, "metadata", "name"))}] > 1)...)
+	}
+	m.decls = []ast.Decl{&ast.Field{Label: ast.NewIdent("resources"), Value: ast.NewList(list...)}}
+	return m, nil
+}
+
+// workloadSettings replaces existing replicas and container images of
+// Deployments and StatefulSets with references to settings. Settings live
+// under values.<kind>.<name>, or values.<kind>.<namespace>.<name> when the
+// same kind and name exist in several namespaces.
+func workloadSettings(i int, obj ast.Expr, byNamespace bool) []setting {
+	kind := str(get(obj, "kind"))
+	if get(obj, "apiVersion") == nil || str(get(obj, "apiVersion")) != "apps/v1" || (kind != "Deployment" && kind != "StatefulSet") {
+		return nil
+	}
+	base := []string{strings.ToLower(kind), str(get(obj, "metadata", "name"))}
+	if byNamespace {
+		base = []string{base[0], str(get(obj, "metadata", "namespace")), base[1]}
+	}
+	at := func(sel ...cue.Selector) cue.Path {
+		return cue.MakePath(append([]cue.Selector{cue.Index(i)}, sel...)...)
+	}
+	var out []setting
+	if f := field(get(obj, "spec"), "replicas"); f != nil {
+		if lit, ok := f.Value.(*ast.BasicLit); ok && lit.Kind == token.INT {
+			n, err := strconv.ParseInt(lit.Value, 0, 64)
+			if err == nil {
+				s := setting{path: append(base, "replicas"), typ: "int", value: n, alt: n + 1, target: at(cue.Str("spec"), cue.Str("replicas"))}
+				f.Value = ref(s.path)
+				out = append(out, s)
+			}
+		}
+	}
+	cs, _ := get(obj, "spec", "template", "spec", "containers").(*ast.ListLit)
+	if cs == nil {
+		return out
+	}
+	for j, c := range cs.Elts {
+		f := field(c, "image")
+		name := str(get(c, "name"))
+		if f == nil || name == "" || str(f.Value) == "" {
+			continue
+		}
+		img := str(f.Value)
+		s := setting{
+			path: append(append([]string{}, base...), "containers", name, "image"), typ: "string", value: img, alt: img + "-changed",
+			target: at(cue.Str("spec"), cue.Str("template"), cue.Str("spec"), cue.Str("containers"), cue.Index(j), cue.Str("image")),
+		}
+		f.Value = ref(s.path)
+		out = append(out, s)
+	}
+	return out
+}
+
+// simplify removes repeated structure. Inside each workload it binds identical
+// selector and Pod labels; across resources it moves identical literal structs
+// into definitions. Settings stay out of shared structure, so each workload
+// keeps its own. A rewrite stays only if the output gets smaller and still
+// exports the input. The callers verify each setting on the final output.
+func simplify(m *model) error {
+	best, err := standard(*m)
+	if err != nil {
+		return err
+	}
+	want, err := reference(m.objects)
+	if err != nil {
+		return err
+	}
+	keep := func(undo func()) {
+		b, err := standard(*m)
+		if err == nil && len(b) < len(best) && same(cuecontext.New().CompileBytes(b), want) == nil {
+			best = b
+			return
+		}
+		undo() // keep the last verified form
+	}
+	list := m.decls[0].(*ast.Field).Value.(*ast.ListLit)
+	for _, x := range list.Elts {
+		obj, _ := x.(*ast.StructLit)
+		sel := field(get(x, "spec", "selector"), "matchLabels")
+		pod := field(get(x, "spec", "template", "metadata"), "labels")
+		if obj == nil || sel == nil || pod == nil || !equal(sel.Value, pod.Value) {
+			continue
+		}
+		elts, selV, podV := obj.Elts, sel.Value, pod.Value
+		obj.Elts = append([]ast.Decl{&ast.LetClause{Ident: ast.NewIdent("selectorLabels"), Expr: sel.Value}}, obj.Elts...)
+		sel.Value, pod.Value = ast.NewIdent("selectorLabels"), ast.NewIdent("selectorLabels")
+		keep(func() { obj.Elts, sel.Value, pod.Value = elts, selV, podV })
+	}
+	tried := map[string]bool{}
+	for {
+		fields := largestRepeat(list, tried)
+		if fields == nil {
+			return nil
+		}
+		olds := make([]ast.Expr, len(fields))
+		name := defName(m.decls, fields[0].Label)
+		for i, f := range fields {
+			olds[i], f.Value = f.Value, ast.NewIdent(name)
+		}
+		m.decls = append(m.decls, &ast.Field{Label: ast.NewIdent(name), Value: olds[0]})
+		keep(func() {
+			for i, f := range fields {
+				f.Value = olds[i]
+			}
+			m.decls = m.decls[:len(m.decls)-1]
+		})
+	}
+}
+
+// largestRepeat returns the fields that hold the largest literal struct found
+// at least twice, in source order, and marks it as tried.
+func largestRepeat(list *ast.ListLit, tried map[string]bool) []*ast.Field {
+	groups := map[string][]*ast.Field{}
+	var order []string
+	var walk func(x ast.Expr)
+	walk = func(x ast.Expr) {
+		switch x := x.(type) {
+		case *ast.ListLit:
+			for _, e := range x.Elts {
+				walk(e)
+			}
+		case *ast.StructLit:
+			for _, d := range x.Elts {
+				f, ok := d.(*ast.Field)
+				if !ok {
+					continue
+				}
+				if s, ok := f.Value.(*ast.StructLit); ok && len(s.Elts) > 0 && constant(s) {
+					b, _ := format.Node(s)
+					if k := string(b); !tried[k] {
+						if groups[k] == nil {
+							order = append(order, k)
+						}
+						groups[k] = append(groups[k], f)
+					}
+				}
+				walk(f.Value)
+			}
+		}
+	}
+	for _, e := range list.Elts {
+		walk(e)
+	}
+	best := ""
+	for _, k := range order {
+		if len(groups[k]) > 1 && len(k) > len(best) {
+			best = k
+		}
+	}
+	if best == "" {
+		return nil
+	}
+	tried[best] = true
+	return groups[best]
+}
+
+// constant reports whether x holds only literal values, so it has no settings.
+func constant(x ast.Expr) bool {
+	switch x := x.(type) {
+	case *ast.BasicLit:
+		return true
+	case *ast.ListLit:
+		for _, e := range x.Elts {
+			if !constant(e) {
+				return false
+			}
+		}
+		return true
+	case *ast.StructLit:
+		for _, d := range x.Elts {
+			f, ok := d.(*ast.Field)
+			if !ok || !constant(f.Value) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// defName derives a definition name from a field label that no top-level
+// declaration uses yet.
+func defName(decls []ast.Decl, label ast.Label) string {
+	base, _, _ := ast.LabelName(label)
+	if !ast.IsValidIdent("#" + base) {
+		base = "shared"
+	}
+	used := map[string]bool{}
+	for _, d := range decls {
+		if f, ok := d.(*ast.Field); ok {
+			n, _, _ := ast.LabelName(f.Label)
+			used[n] = true
+		}
+	}
+	name := "#" + base
+	for i := 2; used[name]; i++ {
+		name = fmt.Sprintf("#%s%d", base, i)
+	}
+	return name
+}
+
+// equal reports whether two literal expressions format identically.
+func equal(a, b ast.Expr) bool {
+	fa, errA := format.Node(a)
+	fb, errB := format.Node(b)
+	return errA == nil && errB == nil && bytes.Equal(fa, fb)
+}
+
+// valuesDecl builds `values: {...}` with each setting as an overridable default.
+func valuesDecl(settings []setting) ast.Decl {
+	root := tree(settings, func(s setting) ast.Expr {
+		return ast.NewBinExpr(token.OR, &ast.UnaryExpr{Op: token.MUL, X: concrete(s)}, ast.NewIdent(s.typ))
+	})
+	return &ast.Field{Label: ast.NewIdent("values"), Value: root}
+}
+
+// tree nests the settings by path with leaf(s) as each value.
+func tree(settings []setting, leaf func(setting) ast.Expr) *ast.StructLit {
+	root := ast.NewStruct()
+	for _, s := range settings {
+		st := root
+		for _, p := range s.path[:len(s.path)-1] {
+			f := field(st, p)
+			if f == nil {
+				f = &ast.Field{Label: ast.NewStringLabel(p), Value: ast.NewStruct()}
+				st.Elts = append(st.Elts, f)
+			}
+			st = f.Value.(*ast.StructLit)
+		}
+		st.Elts = append(st.Elts, &ast.Field{Label: ast.NewStringLabel(s.path[len(s.path)-1]), Value: leaf(s)})
+	}
+	return root
+}
+
+// concrete returns the rendered default of s as a literal.
+func concrete(s setting) ast.Expr {
+	if s.typ == "int" {
+		return ast.NewLit(token.INT, fmt.Sprint(s.value))
+	}
+	return ast.NewString(fmt.Sprint(s.value))
+}
+
+// ref returns the reference values.<path>.
+func ref(path []string) ast.Expr {
+	var x ast.Expr = ast.NewIdent("values")
+	for _, p := range path {
+		if ast.IsValidIdent(p) {
+			x = &ast.SelectorExpr{X: x, Sel: ast.NewIdent(p)}
+		} else {
+			x = &ast.IndexExpr{X: x, Index: ast.NewString(p)}
+		}
+	}
+	return x
+}
+
+// field returns the field called name in struct literal x, or nil.
+func field(x ast.Expr, name string) *ast.Field {
+	s, _ := x.(*ast.StructLit)
+	if s == nil {
+		return nil
+	}
+	for _, d := range s.Elts {
+		if f, ok := d.(*ast.Field); ok {
+			if n, _, _ := ast.LabelName(f.Label); n == name {
+				return f
+			}
+		}
+	}
+	return nil
+}
+
+// get follows nested struct fields and returns the value, or nil.
+func get(x ast.Expr, path ...string) ast.Expr {
+	for _, p := range path {
+		f := field(x, p)
+		if f == nil {
+			return nil
+		}
+		x = f.Value
+	}
+	return x
+}
+
+// str returns the value of a string literal, or "".
+func str(x ast.Expr) string {
+	lit, ok := x.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return ""
+	}
+	s, _ := literal.Unquote(lit.Value)
+	return s
+}

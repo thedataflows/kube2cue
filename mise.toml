@@ -1,0 +1,44 @@
+[tools]
+## https://go.dev/doc/devel/release
+go = '1.27'
+## https://github.com/goreleaser/goreleaser/releases
+"goreleaser" = '2.20'
+## https://github.com/golangci/golangci-lint/releases
+"golangci-lint" = '2.16'
+## https://github.com/securego/gosec/releases
+"aqua:securego/gosec" = '2'
+## https://pkg.go.dev/golang.org/x/tools
+"go:golang.org/x/tools/cmd/deadcode" = "latest"
+## Acceptance authorities (test/acceptance.sh); ADR 0001 tested these versions.
+## https://github.com/cue-lang/cue/releases
+cue = '0.18'
+## https://github.com/stefanprodan/timoni/releases
+timoni = '0.38'
+## https://github.com/helm/helm/releases
+helm = '4.3'
+## https://github.com/kubernetes-sigs/kustomize/releases
+kustomize = '5.8'
+## https://github.com/jqlang/jq/releases
+jq = '1.8'
+
+
+## Snapshot output goes to tmp/dist; .goreleaser.yml keeps dist/ for real releases.
+[tasks."build"]
+run = [
+    "goreleaser build --clean --snapshot --single-target"
+]
+
+[tasks."test"]
+run = [
+    "mkdir -p tmp && TMPDIR=\"$PWD/tmp\" go test -race ./..."
+]
+
+[tasks."acceptance"]
+run = [
+    "test/acceptance.sh"
+]
+
+[tasks."lint"]
+run = [
+    "mkdir -p tmp && export TMPDIR=\"$PWD/tmp\" && golangci-lint run ./... && gosec -exclude=G301,G302,G304,G306,G204,G703,G108 ./..."
+]

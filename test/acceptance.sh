@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Acceptance check for ADR 0001: the six input/output pairs, plus one isolated
+# edit per target. The CLIs on PATH are the only authorities; kube2cue runs with
+# an empty PATH, so it cannot call them. Run `mise run acceptance` to get the
+# versions pinned in mise.toml.
+set -euo pipefail
+export LC_ALL=C
+
+cd "$(dirname "$0")/.."
+# All temporary output stays below the workspace tmp/: one unique run
+# directory, removed on exit, and the Go caches next to it.
+ROOT=$(pwd -P)
+mkdir -p "$ROOT/tmp"
+TMP=$(mktemp -d "$ROOT/tmp/acceptance.XXXXXX")
+case $TMP in "$ROOT"/tmp/acceptance.??????) ;; *) echo "bad temp dir: $TMP" >&2; exit 1 ;; esac
+trap 'rm -rf -- "$TMP"' EXIT
+export TMPDIR=$TMP TEMP=$TMP TMP
+export GOPATH=$ROOT/tmp/go GOCACHE=$ROOT/tmp/go-build GOMODCACHE=$ROOT/tmp/go/pkg/mod
+export CUE_CACHE_DIR=$TMP/cue HELM_CACHE_HOME=$TMP/helm/cache HELM_CONFIG_HOME=$TMP/helm/config \
+	HELM_DATA_HOME=$TMP/helm/data
+FIX=$TMP/fix
+OUT=$TMP/out
+mkdir -p "$OUT" "$TMP/home" "$FIX/plain" "$FIX/kustomize/base" "$FIX/kustomize/overlays/prod" \
+	"$FIX/helm/shop/templates" "$FIX/helm/shop/crds"
+"${GO:-go}" build -o "$TMP/kube2cue" .
+
+# timoni writes its cache below HOME, which may be read-only.
+timoni() { HOME="$TMP/home" command timoni "$@"; }
+
+# --- fixtures -------------------------------------------------------------
+# Plain manifests: two Deployments so an edit of one must leave the other.
+cat > "$FIX/plain/shop.yaml" <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-api
+  namespace: dev
+  labels: {app: shop-api}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: shop-api}}
+  template:
+    metadata: {labels: {app: shop-api}}
+    spec:
+      containers:
+      - name: api
+        image: ghcr.io/example/shop-api:1.0.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-web
+  namespace: dev
+  labels: {app: shop-web}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: shop-web}}
+  template:
+    metadata: {labels: {app: shop-web}}
+    spec:
+      containers:
+      - name: web
+        image: ghcr.io/example/shop-web:1.0.0
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop-api
+  namespace: dev
+spec:
+  selector: {app: shop-api}
+  ports: [{port: 80}]
+EOF
+cat > "$FIX/plain/config.yaml" <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+  namespace: dev
+data:
+  LOG_LEVEL: "info"
+EOF
+
+# Kustomize: a local base under a production overlay that renames and scales.
+cat > "$FIX/kustomize/base/kustomization.yaml" <<'EOF'
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [deployment.yaml, service.yaml]
+EOF
+cat > "$FIX/kustomize/base/deployment.yaml" <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-api
+  namespace: dev
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: shop-api}}
+  template:
+    metadata: {labels: {app: shop-api}}
+    spec:
+      containers: [{name: api, image: ghcr.io/example/shop-api:1.0.0}]
+EOF
+cat > "$FIX/kustomize/base/service.yaml" <<'EOF'
+apiVersion: v1
+kind: Service
+metadata: {name: shop-api, namespace: dev}
+spec:
+  selector: {app: shop-api}
+  ports: [{port: 80}]
+EOF
+cat > "$FIX/kustomize/overlays/prod/kustomization.yaml" <<'EOF'
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../base]
+namePrefix: prod-
+replicas: [{name: shop-api, count: 3}]
+images: [{name: ghcr.io/example/shop-api, newTag: 1.2.3}]
+EOF
+
+# Helm: a chart with an Ingress switch and a CRD; values scale and disable it.
+cat > "$FIX/helm/shop/Chart.yaml" <<'EOF'
+apiVersion: v2
+name: shop
+version: 0.1.0
+EOF
+cat > "$FIX/helm/shop/values.yaml" <<'EOF'
+replicaCount: 2
+image: {repository: ghcr.io/example/shop-api, tag: 1.0.0}
+ingress: {enabled: true, host: shop.example.com}
+EOF
+cat > "$FIX/helm/shop/templates/deployment.yaml" <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {app: {{ .Release.Name }}}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector: {matchLabels: {app: {{ .Release.Name }}}}
+  template:
+    metadata: {labels: {app: {{ .Release.Name }}}}
+    spec:
+      containers:
+      - name: api
+        image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+EOF
+cat > "$FIX/helm/shop/templates/service.yaml" <<'EOF'
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector: {app: {{ .Release.Name }}}
+  ports: [{port: 80}]
+EOF
+cat > "$FIX/helm/shop/templates/ingress.yaml" <<'EOF'
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  rules:
+  - host: {{ .Values.ingress.host }}
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: {{ .Release.Name }}, port: {number: 80}}}
+{{- end }}
+EOF
+cat > "$FIX/helm/shop/crds/crd.yaml" <<'EOF'
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  scope: Namespaced
+  names: {kind: Widget, plural: widgets, singular: widget}
+  versions: [{name: v1, served: true, storage: true}]
+EOF
+cat > "$FIX/helm/prod.yaml" <<'EOF'
+replicaCount: 3
+EOF
+cat > "$FIX/helm/no-ingress.yaml" <<'EOF'
+ingress: {enabled: false}
+EOF
+
+# --- authorities ----------------------------------------------------------
+kustomize build "$FIX/kustomize/overlays/prod" > "$OUT/kustomize.yaml"
+helm template shop-api "$FIX/helm/shop" -n dev --include-crds \
+	-f "$FIX/helm/prod.yaml" -f "$FIX/helm/no-ingress.yaml" > "$OUT/helm.yaml"
+
+# ref decodes a YAML stream with cue to the sorted JSON list D3 must reproduce.
+ref() { cue import --list -o - "$2" | cue export - | jq -S 'map(select(. != null))' > "$OUT/$1.ref.json"; }
+for f in "$FIX"/plain/*.yaml; do cat "$f"; echo ---; done > "$OUT/plain.yaml"
+ref plain "$OUT/plain.yaml"
+ref kustomize "$OUT/kustomize.yaml"
+ref helm "$OUT/helm.yaml"
+
+# --- the six pairs --------------------------------------------------------
+# to_cue NAME PATH [HELM FLAGS]: convert PATH with an empty PATH, then compare
+# `cue export -e resources` with the reference.
+to_cue() {
+	local name=$1 path=$2; shift 2
+	PATH= "$TMP/kube2cue" "$@" "$path" > "$OUT/$name.cue" &&
+	cue export "$OUT/$name.cue" -e resources | jq -S . > "$OUT/$name.json" &&
+	diff -u "$OUT/$name.ref.json" "$OUT/$name.json"
+}
+# to_timoni NAME PATH [HELM FLAGS]: convert PATH to a module, then compare
+# `timoni build demo -n prod` with the reference.
+to_timoni() {
+	local name=$1 path=$2; shift 2
+	PATH= "$TMP/kube2cue" --timoni -o "$OUT/$name-mod" "$@" "$path" &&
+	timoni mod vet "$OUT/$name-mod" &&
+	timoni build demo "$OUT/$name-mod" -n prod -o json | jq -S .items > "$OUT/$name.json" &&
+	diff -u "$OUT/$name.ref.json" "$OUT/$name.json"
+}
+
+# --- isolated edits: shop-api replicas 3, shop-web and the Service unchanged
+printf 'values: deployment: "shop-api": replicas: 3\n' > "$OUT/edit.cue"
+jq 'map(if .kind == "Deployment" and .metadata.name == "shop-api" then .spec.replicas = 3 else . end)' \
+	"$OUT/plain.ref.json" > "$OUT/edit.ref.json"
+cue_edit() {
+	cue export "$OUT/plain.cue" "$OUT/edit.cue" -e resources | jq -S . > "$OUT/edit.json" &&
+	diff -u "$OUT/edit.ref.json" "$OUT/edit.json"
+}
+timoni_edit() {
+	timoni build demo "$OUT/plain-mod" -n prod -o json -f "$OUT/edit.cue" | jq -S .items > "$OUT/edit.json" &&
+	diff -u "$OUT/edit.ref.json" "$OUT/edit.json"
+}
+
+# pair NAME CHECK... prints ok or FAIL and keeps going.
+pair() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name" >&2; fail=1; fi; }
+helm_flags=(-f "$FIX/helm/prod.yaml" -f "$FIX/helm/no-ingress.yaml" --name shop-api --namespace dev)
+fail=0
+set +e
+pair "plain yaml -> cue" to_cue plain "$FIX/plain"
+pair "plain yaml -> timoni" to_timoni plain "$FIX/plain"
+pair "kustomize -> cue" to_cue kustomize "$FIX/kustomize/overlays/prod"
+pair "kustomize -> timoni" to_timoni kustomize "$FIX/kustomize/overlays/prod"
+pair "helm -> cue" to_cue helm "$FIX/helm/shop" "${helm_flags[@]}"
+pair "helm -> timoni" to_timoni helm "$FIX/helm/shop" "${helm_flags[@]}"
+pair "plain yaml -> cue edit" cue_edit
+pair "plain yaml -> timoni edit" timoni_edit
+[ "$fail" = 0 ] && echo "acceptance: all checks pass"
+exit "$fail"

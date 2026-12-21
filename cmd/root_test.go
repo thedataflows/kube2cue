@@ -1,0 +1,356 @@
+package cmd_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/cuecontext"
+	"github.com/thedataflows/kube2cue/cmd"
+	"github.com/thedataflows/kube2cue/pkg/convert"
+)
+
+const twoDocs = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app
+data:
+  enabled: "yes"
+---
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: w
+spec:
+  size: null
+`
+
+const twoDocsJSON = `[
+  {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "app"}, "data": {"enabled": "yes"}},
+  {"apiVersion": "example.com/v1", "kind": "Widget", "metadata": {"name": "w"}, "spec": {"size": null}}
+]`
+
+func TestRun_StdinYAMLToStdoutCUE(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := cmd.Run("dev", nil, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+	}
+	assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
+}
+
+func TestRun_Version(t *testing.T) {
+	var stdout bytes.Buffer
+	if err := cmd.Run("1.2.3", []string{"version"}, strings.NewReader(""), &stdout, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != "kube2cue 1.2.3\n" {
+		t.Fatalf("version output = %q", got)
+	}
+}
+
+func writeFile(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// assertResources evaluates the CUE file at path and compares its resources list with want.
+func assertResources(t *testing.T, path, want string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cuecontext.New().CompileBytes(data).LookupPath(cue.ParsePath("resources")).MarshalJSON()
+	if err != nil {
+		t.Fatalf("export resources: %v\n%s", err, data)
+	}
+	var got, exp any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &exp); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, exp) {
+		t.Fatalf("resources = %s\nwant %s", out, want)
+	}
+}
+func TestRun_FilesAndDirectoryToStdoutCUE(t *testing.T) {
+	docs := strings.SplitN(twoDocs, "---\n", 2)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"a.yaml":        docs[0],
+		"sub/b.yml":     docs[1],
+		"README.txt":    "not yaml",
+		".cache/x.yaml": "kind: [\n",
+	})
+	for name, args := range map[string][]string{
+		"files":     {filepath.Join(dir, "a.yaml"), filepath.Join(dir, "sub/b.yml")},
+		"directory": {dir},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := cmd.Run("dev", args, strings.NewReader(""), &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+			}
+			assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
+		})
+	}
+}
+
+func writeTree(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, data := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func TestRun_SeveralRootsListsCandidates(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"chart/Chart.yaml":           "apiVersion: v2\nname: demo\nversion: 0.1.0\n",
+		"overlay/kustomization.yaml": "resources: []\n",
+	})
+	var stdout, stderr bytes.Buffer
+	if err := cmd.Run("dev", []string{dir}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("want error for several roots")
+	}
+	for _, root := range []string{filepath.Join(dir, "chart"), filepath.Join(dir, "overlay")} {
+		if !strings.Contains(stderr.String(), root) {
+			t.Errorf("stderr does not list %s:\n%s", root, stderr.String())
+		}
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+}
+func TestRun_OutputPath(t *testing.T) {
+	for name, tc := range map[string]struct{ o, want string }{
+		"existing directory": {o: ".", want: "resources.cue"},
+		"new directory":      {o: "pkg/", want: "pkg/resources.cue"},
+		"file":               {o: "out.cue", want: "out.cue"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			var stdout, stderr bytes.Buffer
+			args := []string{"-o", filepath.Join(dir, tc.o) + strings.Repeat("/", strings.Count(tc.o, "/"))}
+			if err := cmd.Run("dev", args, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			assertResources(t, filepath.Join(dir, tc.want), twoDocsJSON)
+		})
+	}
+}
+
+func TestRun_OutputNotPublishedOnError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		input string
+		keep  string // existing content that must stay unchanged
+	}{
+		"invalid input":   {input: "kind: [\n"},
+		"existing output": {input: twoDocs, keep: "// user edits\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out.cue")
+			if tc.keep != "" {
+				writeTree(t, filepath.Dir(out), map[string]string{"out.cue": tc.keep})
+			}
+			var stderr bytes.Buffer
+			if err := cmd.Run("dev", []string{"-o", out}, strings.NewReader(tc.input), &bytes.Buffer{}, &stderr); err == nil {
+				t.Fatal("want error")
+			}
+			got, err := os.ReadFile(out)
+			if tc.keep == "" && !os.IsNotExist(err) {
+				t.Fatalf("output exists: %q, %v", got, err)
+			}
+			if tc.keep != "" && string(got) != tc.keep {
+				t.Fatalf("output = %q, want %q", got, tc.keep)
+			}
+			entries, _ := os.ReadDir(filepath.Dir(out))
+			if want := min(len(tc.keep), 1); len(entries) != want {
+				t.Fatalf("directory has %d entries, want %d", len(entries), want)
+			}
+		})
+	}
+}
+
+func TestRun_TimoniRequiresOutputDirectory(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := cmd.Run("dev", []string{"--timoni"}, strings.NewReader(twoDocs), &stdout, &stderr); err == nil {
+		t.Fatal("want error")
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+}
+func TestRun_TimoniWritesModuleDirectory(t *testing.T) {
+	want, err := convert.Generate([]convert.Source{{Path: "-", Data: []byte(twoDocs)}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := want["timoni.cue"]; !ok {
+		t.Fatalf("convert returned no timoni.cue: %v", slices.Collect(maps.Keys(want)))
+	}
+	dir := filepath.Join(t.TempDir(), "module")
+	var stdout, stderr bytes.Buffer
+	if err := cmd.Run("dev", []string{"--timoni", "-o", dir + "/"}, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+	}
+	var got int
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		data, _ := os.ReadFile(p)
+		if !bytes.Equal(data, want[filepath.ToSlash(rel)]) {
+			t.Errorf("%s differs from convert output", rel)
+		}
+		got++
+		return nil
+	})
+	if err != nil || got != len(want) {
+		t.Fatalf("wrote %d files, want %d: %v", got, len(want), err)
+	}
+}
+func TestHelp_exitsZero(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"version", "--help"}, {"convert", "--help"}} {
+		if err := cmd.Run("dev", args, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestRun_GlobalFlags(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "json")
+	var stdout, stderr bytes.Buffer
+	args := []string{"--log-level", "warn", "--no-color", "convert", "-"}
+	if err := cmd.Run("dev", args, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+	}
+	assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
+}
+
+func TestRun_LogFlagsWriteLogsToStderr(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	args := []string{"--log-level", "debug", "--log-format", "json", "-"}
+	if err := cmd.Run("dev", args, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+	}
+	assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
+	if !strings.Contains(stderr.String(), `{"level":"debug","app":"kube2cue","version":"dev"`) {
+		t.Fatalf("stderr lacks JSON debug log:\n%s", stderr.String())
+	}
+}
+
+func TestRun_InvalidLogLevelFails(t *testing.T) {
+	if err := cmd.Run("dev", []string{"--log-level", "loud"}, strings.NewReader(twoDocs), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("want error")
+	}
+}
+func TestRun_RendersChartAndKustomization(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"chart/Chart.yaml":        "apiVersion: v2\nname: demo\nversion: 0.1.0\n",
+		"chart/values.yaml":       "color: red\n",
+		"chart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\n  namespace: {{ .Release.Namespace }}\ndata:\n  color: {{ .Values.color }}\n",
+		"prod.yaml":               "color: blue\n",
+		"kust/kustomization.yaml": "namespace: dev\nresources:\n- cm.yaml\n",
+		"kust/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k\n",
+	})
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"chart": {
+			args: []string{"-f", filepath.Join(dir, "prod.yaml"), "--name", "shop", "--namespace", "prod", filepath.Join(dir, "chart")},
+			want: `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop-cm", "namespace": "prod"}, "data": {"color": "blue"}}]`,
+		},
+		"kustomization": {
+			args: []string{filepath.Join(dir, "kust")},
+			want: `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "k", "namespace": "dev"}}]`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := cmd.Run("dev", tc.args, strings.NewReader(""), &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+			}
+			assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), tc.want)
+		})
+	}
+}
+func TestHelp_listsVersion(t *testing.T) {
+	var stdout bytes.Buffer
+	if err := cmd.Run("dev", []string{"--help"}, strings.NewReader(""), &stdout, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "version") {
+		t.Fatalf("help does not list version:\n%s", stdout.String())
+	}
+}
+
+func TestRun_VersionWithGlobalFlags(t *testing.T) {
+	var stdout bytes.Buffer
+	args := []string{"--log-level", "debug", "--log-format", "json", "version"}
+	if err := cmd.Run("1.2.3", args, strings.NewReader(""), &stdout, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != "kube2cue 1.2.3\n" {
+		t.Fatalf("version output = %q", got)
+	}
+}
+
+func TestRun_VersionHasNoLogs(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	args := []string{"--log-level", "debug", "version"}
+	if err := cmd.Run("1.2.3", args, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "kube2cue 1.2.3\n" || stderr.Len() != 0 {
+		t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+}
+
+func TestRun_ParseErrorPrintsUsageOnStderr(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := cmd.Run("dev", []string{"--bogus"}, strings.NewReader(twoDocs), &stdout, &stderr); err == nil {
+		t.Fatal("want error")
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "Usage:") || !strings.Contains(stderr.String(), "--bogus") {
+		t.Errorf("stderr lacks usage or error:\n%s", stderr.String())
+	}
+}
+
+func TestRun_ConversionErrorHasNoUsage(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := cmd.Run("dev", nil, strings.NewReader("kind: [\n"), &stdout, &stderr); err == nil {
+		t.Fatal("want error")
+	}
+	if stdout.Len() != 0 || strings.Contains(stderr.String(), "Usage:") {
+		t.Errorf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+}
