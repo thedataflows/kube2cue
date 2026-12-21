@@ -49,7 +49,7 @@ Pin a specific release, or install somewhere else:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/thedataflows/kube2cue/main/install.sh | bash -s v0.1.0
-curl -fsSL https://raw.githubusercontent.com/thedataflows/kube2cue/main/install.sh | kube2cue_BINDIR=/usr/local/bin bash
+curl -fsSL https://raw.githubusercontent.com/thedataflows/kube2cue/main/install.sh | KUBE2CUE_BINDIR=/usr/local/bin bash
 ```
 
 From a clone, run it directly: `./install.sh [version]`. It needs `curl`, `tar`, and `sha256sum`, and supports Linux on `amd64`/`arm64`. Each release ships prebuilt binaries with an SHA-256 checksum.
