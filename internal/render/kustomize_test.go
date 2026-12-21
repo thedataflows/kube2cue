@@ -37,7 +37,7 @@ patches:
 `,
 	})
 
-	out, err := Kustomize(filepath.Join(dir, "overlays", "prod"))
+	out, err := Kustomize(filepath.Join(dir, "overlays", "prod"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestKustomizeRejectsRemoteReferences(t *testing.T) {
 				"overlay/kustomization.yaml": "resources:\n  - ../base\n",
 			})
 
-			_, err := Kustomize(filepath.Join(dir, "overlay"))
+			_, err := Kustomize(filepath.Join(dir, "overlay"), false)
 			if err == nil {
 				t.Fatal("want remote reference error")
 			}
@@ -106,7 +106,7 @@ func TestKustomizeRejectsRemoteFilesWithoutRequest(t *testing.T) {
 				"deployment.yaml":    baseDeployment,
 			})
 
-			out, err := Kustomize(dir)
+			out, err := Kustomize(dir, false)
 			if err == nil {
 				t.Fatalf("want remote reference error, got:\n%s", out)
 			}
@@ -127,7 +127,7 @@ func TestKustomizeKeepsInlineStrategicMergePatch(t *testing.T) {
 		"deployment.yaml":    baseDeployment,
 	})
 
-	out, err := Kustomize(dir)
+	out, err := Kustomize(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestKustomizeKeepsInlineBuiltinTransformer(t *testing.T) {
 		"deployment.yaml":    baseDeployment,
 	})
 
-	out, err := Kustomize(dir)
+	out, err := Kustomize(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,12 +160,86 @@ func TestKustomizeOrdersLikeKustomizeBuild(t *testing.T) {
 		"service.yaml":       "apiVersion: v1\nkind: Service\nmetadata:\n  name: api\n",
 	})
 
-	out, err := Kustomize(dir)
+	out, err := Kustomize(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc, dep := strings.Index(string(out), "kind: Service"), strings.Index(string(out), "kind: Deployment")
 	if svc < 0 || dep < 0 || svc > dep {
 		t.Errorf("want Service before Deployment, as kustomize build orders them:\n%s", out)
+	}
+}
+
+const externalPatch = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 8
+`
+
+func externalFiles(extra string) map[string]string {
+	return map[string]string{
+		"shared/patch.yaml":      externalPatch,
+		"shared/app.properties":  "mode=external\n",
+		"app/kustomization.yaml": baseKustomization + extra,
+		"app/deployment.yaml":    baseDeployment,
+	}
+}
+
+func TestKustomizeLoadsFilesOutsideRootOnlyWhenAllowed(t *testing.T) {
+	tests := map[string]struct{ extra, want string }{
+		"patch": {"patches:\n  - path: ../shared/patch.yaml\n", "replicas: 8"},
+		"configMapGenerator file": {
+			"configMapGenerator:\n  - name: cfg\n    files:\n      - ../shared/app.properties\n", "mode=external",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, externalFiles(tc.extra))
+
+			out, err := Kustomize(filepath.Join(dir, "app"), false)
+			if err == nil {
+				t.Fatalf("want root restriction error, got:\n%s", out)
+			}
+			if !strings.Contains(err.Error(), "security") && !strings.Contains(err.Error(), "outside") {
+				t.Errorf("error does not name the restriction: %v", err)
+			}
+
+			out, err = Kustomize(filepath.Join(dir, "app"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Errorf("output lacks %q:\n%s", tc.want, out)
+			}
+		})
+	}
+}
+
+func TestKustomizeRejectsRemoteFilesEvenWhenExternalFilesAllowed(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Write([]byte(externalPatch))
+	}))
+	defer srv.Close()
+	remote := srv.URL + "/patch.yaml"
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"kustomization.yaml": baseKustomization + "patches:\n  - path: " + remote + "\n",
+		"deployment.yaml":    baseDeployment,
+	})
+
+	out, err := Kustomize(dir, true)
+	if err == nil {
+		t.Fatalf("want remote reference error, got:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), remote) {
+		t.Errorf("error lacks %q: %v", remote, err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("got %d HTTP requests, want 0", n)
 	}
 }

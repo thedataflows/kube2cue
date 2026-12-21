@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/krusty"
 	"sigs.k8s.io/kustomize/api/provider"
+	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 )
@@ -17,13 +18,17 @@ import (
 // Kustomize builds the kustomization in the directory path.
 // It rejects remote references, including those in nested bases, before it builds.
 // Default options keep root-only file loading and disable external plugins;
-// resources use the legacy order of `kustomize build`.
-func Kustomize(path string) ([]byte, error) {
+// allowExternalFiles lets local files outside the root load. Remote references stay rejected.
+// Resources use the legacy order of `kustomize build`.
+func Kustomize(path string, allowExternalFiles bool) ([]byte, error) {
 	if err := rejectRemote(path, map[string]bool{}); err != nil {
 		return nil, err
 	}
 	opts := krusty.MakeDefaultOptions()
 	opts.Reorder = krusty.ReorderOptionLegacy // same order as `kustomize build`
+	if allowExternalFiles {
+		opts.LoadRestrictions = types.LoadRestrictionsNone
+	}
 	resMap, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), path)
 	if err != nil {
 		return nil, fmt.Errorf("kustomize: build %s: %w", path, err)

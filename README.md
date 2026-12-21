@@ -48,19 +48,41 @@ go install github.com/thedataflows/kube2cue@latest
 ## Usage
 
 ```text
-kube2cue [convert] [<paths> ...] [flags]
+kube2cue [generate] [<paths> ...] [flags]
 kube2cue version
 ```
 
-`convert` is the default command. Put flags before the paths. With no path, or with `-`, kube2cue reads stdin. Run `kube2cue -h` or `kube2cue convert -h` for the full list.
+`generate` is the default command. `convert` is an alias for it. Put flags before the paths. Run `kube2cue -h` or `kube2cue generate -h` for the full list.
+
+**Input.** A `-` path always reads stdin. With no path, kube2cue reads stdin only if data is piped in. If stdin is a terminal, or the piped data is empty, kube2cue prints the help text and does not wait for input.
+
+#### Output flags
 
 | Flag | Meaning |
 | --- | --- |
 | `--timoni` | Write a Timoni module. Needs `--output`. |
 | `-o`, `--output=PATH` | Output file or directory. A trailing `/` creates a new directory. Default: stdout. |
+
+#### Helm flags
+
+These flags apply to Helm charts.
+
+| Flag | Meaning |
+| --- | --- |
 | `-f`, `--values=FILE` | Helm values file. Repeat to apply in order. |
 | `--name=release` | Helm release name. |
 | `--namespace=default` | Helm release namespace. |
+
+#### Kustomize flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--kustomize-allow-external-files` | Let a Kustomization read local files outside its root. Off by default. Use it only for files you trust. Remote sources are still rejected. |
+
+#### Logging and profiling flags
+
+| Flag | Meaning |
+| --- | --- |
 | `--log-level`, `--log-format` | Log level (`trace` to `error`, default `info`) and format (`console`, `json`). Env: `LOG_LEVEL`, `LOG_FORMAT`. |
 | `--no-color` | Disable colored logs. Env: `NO_COLOR`. |
 | `--p-prof`, `--p-prof-listen-on` | Start a pprof server (default `127.0.0.1:6060`). |
@@ -140,6 +162,12 @@ kube2cue ./overlays/prod > prod.cue
 
 If a directory holds more than one chart or Kustomization, kube2cue lists them on stderr and stops. Pass the path of the one you want.
 
+A Kustomization can name a local base, patch or file outside its own directory. kube2cue rejects this by default. To allow it for local files you trust, add `--kustomize-allow-external-files`:
+
+```bash
+kube2cue --kustomize-allow-external-files ./overlays/prod > prod.cue
+```
+
 ## Tested versions
 
 `test/acceptance.sh` converts plain YAML, a Kustomize overlay and a Helm chart to both targets. It compares the result with these tools:
@@ -163,7 +191,7 @@ The script uses the tools it finds on `PATH`. kube2cue itself runs with an empty
 ## Limitations
 
 - **Fixed names.** Resources keep the names and namespaces from the render. The Timoni instance name and namespace do not rename or move them. Two instances of one module can collide.
-- **Offline.** kube2cue does not contact a cluster, fetch chart dependencies or run external programs. Put chart dependencies in the chart first. A chart with a missing declared dependency fails with a message to vendor it (`helm dependency build`). It rejects Helm charts that render hooks. For Kustomize, it rejects a missing or non-local path in `resources`, `bases`, `components`, `transformers`, `generators`, `validators`, `configurations`, `crds`, `openapi.path`, `patches`, `patchesJson6902`, `replacements` and the deprecated `patchesStrategicMerge`, and in the file and env inputs of `configMapGenerator` and `secretGenerator`. Inline patch YAML is allowed. This is a check of these fields, not a sandbox. Other fields are not checked.
+- **Offline.** kube2cue does not contact a cluster, fetch chart dependencies or run external programs. Put chart dependencies in the chart first. A chart with a missing declared dependency fails with a message to vendor it (`helm dependency build`). It rejects Helm charts that render hooks. For Kustomize, it rejects a missing or non-local path in `resources`, `bases`, `components`, `transformers`, `generators`, `validators`, `configurations`, `crds`, `openapi.path`, `patches`, `patchesJson6902`, `replacements` and the deprecated `patchesStrategicMerge`, and in the file and env inputs of `configMapGenerator` and `secretGenerator`. Inline patch YAML is allowed. This is a check of these fields, not a sandbox. Other fields are not checked. `--kustomize-allow-external-files` allows only trusted local files outside the Kustomization root. It does not allow remote sources, and kube2cue stays offline.
 - **One render.** The output has only the resources of the selected render. Unused values, templates and patches are lost. A new run does not merge edits to earlier output. It does not overwrite an existing output file.
 - **Few settings.** Only replicas and container images of Deployments and StatefulSets become settings.
 - **Secrets.** Generated files can contain Secret data. Treat them as sensitive.

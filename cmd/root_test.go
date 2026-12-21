@@ -3,6 +3,7 @@ package cmd_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -234,7 +235,7 @@ func TestRun_TimoniWritesModuleDirectory(t *testing.T) {
 	}
 }
 func TestHelp_exitsZero(t *testing.T) {
-	for _, args := range [][]string{{"--help"}, {"version", "--help"}, {"convert", "--help"}} {
+	for _, args := range [][]string{{"--help"}, {"version", "--help"}, {"generate", "--help"}, {"convert", "--help"}} {
 		if err := cmd.Run("dev", args, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 			t.Errorf("%v: %v", args, err)
 		}
@@ -353,4 +354,109 @@ func TestRun_ConversionErrorHasNoUsage(t *testing.T) {
 	if stdout.Len() != 0 || strings.Contains(stderr.String(), "Usage:") {
 		t.Errorf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
 	}
+}
+
+func TestHelp_groupsGenerateFlags(t *testing.T) {
+	for _, args := range [][]string{{"generate", "--help"}, {"convert", "--help"}} {
+		var stdout bytes.Buffer
+		if err := cmd.Run("dev", args, strings.NewReader(""), &stdout, &bytes.Buffer{}); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		help := stdout.String()
+		helm, kust := strings.Index(help, "\nHelm:\n"), strings.Index(help, "\nKustomize:\n")
+		if helm < 0 || kust < 0 {
+			t.Fatalf("%v: help lacks Helm or Kustomize section:\n%s", args, help)
+		}
+		for _, flag := range []string{"--values", "--name", "--namespace"} {
+			if i := strings.Index(help, flag); i < helm {
+				t.Errorf("%v: %s is not in the Helm section:\n%s", args, flag, help)
+			}
+		}
+		if i := strings.Index(help, "--kustomize-allow-external-files"); i < kust {
+			t.Errorf("%v: --kustomize-allow-external-files is not in the Kustomize section:\n%s", args, help)
+		}
+	}
+}
+
+func TestHelp_rootListsGenerateWithConvertAlias(t *testing.T) {
+	var stdout bytes.Buffer
+	if err := cmd.Run("dev", []string{"--help"}, strings.NewReader(""), &stdout, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "\n  generate") || !strings.Contains(stdout.String(), "convert") {
+		t.Fatalf("help does not list generate with convert alias:\n%s", stdout.String())
+	}
+}
+
+func TestRun_KustomizeAllowExternalFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"shared/patch.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k\ndata:\n  from: shared\n",
+		"app/kustomization.yaml": "resources:\n- cm.yaml\npatches:\n- path: ../shared/patch.yaml\n",
+		"app/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k\n",
+	})
+	app := filepath.Join(dir, "app")
+	var stderr bytes.Buffer
+	if err := cmd.Run("dev", []string{app}, strings.NewReader(""), &bytes.Buffer{}, &stderr); err == nil {
+		t.Fatal("want error for a patch outside the overlay without the flag")
+	}
+	for _, args := range [][]string{{"--kustomize-allow-external-files", app}, {"generate", "--kustomize-allow-external-files", app}} {
+		var stdout bytes.Buffer
+		stderr.Reset()
+		if err := cmd.Run("dev", args, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("%v: %v\nstderr: %s", args, err, stderr.String())
+		}
+		assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()),
+			`[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "k"}, "data": {"from": "shared"}}]`)
+	}
+}
+
+// TestRun_NoInputShowsHelp checks that a missing input prints generate help
+// on stderr and exits 0. /dev/null is a character device, as a terminal is,
+// so the command must not read it.
+func TestRun_NoInputShowsHelp(t *testing.T) {
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = devNull.Close() })
+	for name, tc := range map[string]struct {
+		args  []string
+		stdin io.Reader
+	}{
+		"character device":        {nil, devNull},
+		"explicit generate":       {[]string{"generate"}, devNull},
+		"empty stream":            {nil, strings.NewReader("")},
+		"empty stream with alias": {[]string{"convert"}, strings.NewReader("")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := cmd.Run("dev", tc.args, tc.stdin, &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			if !strings.Contains(stderr.String(), "Usage:") || !strings.Contains(stderr.String(), "Helm:") {
+				t.Errorf("stderr lacks generate help:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+func TestRun_ReadsPipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	go func() {
+		_, _ = io.WriteString(w, twoDocs)
+		_ = w.Close()
+	}()
+	var stdout, stderr bytes.Buffer
+	if err := cmd.Run("dev", nil, r, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+	}
+	assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
 }

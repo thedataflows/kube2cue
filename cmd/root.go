@@ -31,8 +31,8 @@ type RootFlags struct {
 type CLI struct {
 	RootFlags `kong:"embed"`
 
-	Convert ConvertCmd `cmd:"" default:"withargs" help:"Convert Kubernetes resources to CUE (default command)"`
-	Version VersionCmd `cmd:"" help:"Show version information"`
+	Generate GenerateCmd `cmd:"" default:"withargs" aliases:"convert" help:"Generate CUE from Kubernetes resources (default command)"`
+	Version  VersionCmd  `cmd:"" help:"Show version information"`
 
 	helped bool // set by kong.Exit after help output
 }
@@ -62,6 +62,7 @@ func Run(version string, args []string, stdin io.Reader, stdout, stderr io.Write
 		kong.Name(appName),
 		kong.Description(appDesc),
 		kong.DefaultEnvars(appEnvPrefix),
+		kong.Groups{"helm": "Helm:", "kustomize": "Kustomize:"},
 		kong.Writers(stdout, stderr),
 		kong.BindTo(stdin, (*io.Reader)(nil)),
 		// Help calls Exit(0). Return from Run instead; main then exits 0.

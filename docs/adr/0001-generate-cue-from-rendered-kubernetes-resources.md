@@ -68,6 +68,12 @@ Timoni executables.
   and the file and env inputs of `configMapGenerator` and `secretGenerator`.
   This is not a sandbox: other fields are not checked. The [Kustomize loader](https://github.com/kubernetes-sigs/kustomize/blob/kustomize%2Fv5.8.3/api/internal/loader/fileloader.go)
   can fetch HTTP and Git sources even with file restrictions.
+  Root-only loading stays the default, because a Kustomization from an
+  untrusted source can name any local file, for example `../../secrets`, and
+  kube2cue would write its content into the output. The flag
+  `--kustomize-allow-external-files` (a boolean, off by default) lets the user
+  allow local files outside the root for input they trust. It does not change
+  the remote-reference check, and kube2cue stays offline.
 
 Do not contact a cluster, fetch missing dependencies or run external commands.
 Require vendored chart dependencies: a declared dependency missing from the
@@ -125,8 +131,11 @@ can remove repetition without linking their values.
 - **Standard CUE:** Write a package with editable `values` and a concrete
   `resources` list. Use overridable CUE defaults. Export the list with
   `cue export -e resources`. Support stdout, a file or a package directory.
-  The command is `kube2cue [convert] [<paths> ...] [flags]`. Flags go before
-  paths. `--timoni` needs `--output`, which names a new module directory.
+  The command is `kube2cue [generate] [<paths> ...] [flags]`. `generate` is the
+  default command and `convert` is an alias. Flags go before paths. With no
+  path, kube2cue reads stdin only if data is piped in. A terminal or empty
+  implicit stdin prints help and does not wait. `--timoni` needs `--output`,
+  which names a new module directory.
 - **Timoni:** Write a module directory following the [minimal module](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/timoni.cue).
   Include [module metadata](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/cue.mod/module.cue), [concrete default values](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/values.cue),
   a configuration schema, templates and the root workflow. Connect `values`

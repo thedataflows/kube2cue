@@ -13,21 +13,22 @@ import (
 	"github.com/thedataflows/kube2cue/pkg/convert"
 )
 
-// Helm holds the render options for chart roots.
-type Helm struct {
-	Values          []string // values files, applied in order after chart defaults
-	Name, Namespace string   // release name and namespace
+// Options holds the render options for chart and Kustomization roots.
+type Options struct {
+	Values             []string // Helm values files, applied in order after chart defaults
+	Name, Namespace    string   // Helm release name and namespace
+	AllowExternalFiles bool     // let a Kustomization load local files outside its root
 }
 
 // Load reads each path in order. "-" reads stdin; no paths reads stdin.
 // A directory must hold exactly one root: a chart, a Kustomization or loose manifests.
-func Load(paths []string, stdin io.Reader, helm Helm) ([]convert.Source, error) {
+func Load(paths []string, stdin io.Reader, opts Options) ([]convert.Source, error) {
 	if len(paths) == 0 {
 		paths = []string{"-"}
 	}
 	var sources []convert.Source
 	for _, p := range paths {
-		src, err := load(p, stdin, helm)
+		src, err := load(p, stdin, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -43,7 +44,7 @@ type root struct {
 	files []string // manifest files of a "yaml" root, in walk order
 }
 
-func load(path string, stdin io.Reader, helm Helm) ([]convert.Source, error) {
+func load(path string, stdin io.Reader, opts Options) ([]convert.Source, error) {
 	if path == "-" {
 		data, err := io.ReadAll(stdin)
 		if err != nil {
@@ -69,9 +70,9 @@ func load(path string, stdin io.Reader, helm Helm) ([]convert.Source, error) {
 	if r.kind != "yaml" {
 		var data []byte
 		if r.kind == "helm" {
-			data, err = render.Helm(r.path, helm.Values, helm.Name, helm.Namespace)
+			data, err = render.Helm(r.path, opts.Values, opts.Name, opts.Namespace)
 		} else {
-			data, err = render.Kustomize(r.path)
+			data, err = render.Kustomize(r.path, opts.AllowExternalFiles)
 		}
 		if err != nil {
 			return nil, err
