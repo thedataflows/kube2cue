@@ -9,7 +9,8 @@ tags: [kube2cue, kubernetes, cue, timoni]
 
 A CLI tool to convert Kubernetes resources into editable [CUE](https://cuelang.org) files or [Timoni](https://timoni.sh) modules.
 
-kube2cue renders its input once, then writes the result as CUE. It needs no `helm`, `kustomize`, `cue` or `timoni` program. See [ADR 0001](docs/adr/0001-generate-cue-from-rendered-kubernetes-resources.md) for the design.
+kube2cue renders its input once, then writes the result as CUE. It needs no `helm`, `kustomize`, `cue` or `timoni` program. See [ADR 0001](docs/adr/0001-generate-cue-from-rendered-kubernetes-resources.md) for the design and the
+[decision index](docs/adr/README.md) for related records.
 
 ## Features
 

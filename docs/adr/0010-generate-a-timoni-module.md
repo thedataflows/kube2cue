@@ -1,0 +1,88 @@
+---
+type: Architecture Decision Record
+title: Generate a Timoni module
+description: Write the same settings and resources as a Timoni module.
+tags: [kube2cue, kubernetes, cue, timoni]
+---
+
+# ADR 0010: Generate a Timoni module
+
+- **Status**: Accepted
+- **Date**: 2026-12-21
+- **Supersedes**: none
+- **Superseded by**: none
+- **Parent**: [ADR 0001 - Generate CUE from rendered Kubernetes resources](0001-generate-cue-from-rendered-kubernetes-resources.md)
+- **Related code**: [module generator](../../pkg/convert/timoni.go),
+  [CLI](../../cmd/generate.go),
+  [module tests](../../pkg/convert/timoni_test.go),
+  [acceptance check](../../test/acceptance.sh)
+
+## Context
+
+Timoni needs an instance and an apply workflow. The `values` and `resources`
+fields of a [standard CUE package](0009-generate-editable-standard-cue.md)
+alone do not tell Timoni which objects to build.
+
+## Decision
+
+**T1. Generate a module in the documented Timoni format.** `--timoni`
+requires `--output` to name a new module directory. Follow the
+[minimal module](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/timoni.cue)
+for Timoni v0.38.0 and its
+[CUE v0.18.0 dependency](https://github.com/stefanprodan/timoni/blob/v0.38.0/go.mod).
+
+The module contains:
+
+- [Module metadata](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/cue.mod/module.cue)
+  in `cue.mod/module.cue`.
+- [Concrete defaults](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/values.cue)
+  in `values.cue` and the configuration schema in `config.cue`.
+- Resource templates in `resources.cue`.
+- The root workflow in `timoni.cue`. It connects `values` to
+  `timoni.instance.config` and supplies the ordered resource list to
+  `timoni.apply.app` under
+  [API v1alpha1](https://github.com/stefanprodan/timoni/blob/v0.38.0/schemas/timoni.sh/core/v1alpha1/timoni.cue).
+
+Reject objects that [Timoni would skip or expand](https://github.com/stefanprodan/timoni/blob/v0.38.0/internal/engine/resourceset.go)
+if that would change the
+[ordered list](0005-keep-one-ordered-list-of-kubernetes-objects.md).
+For example, Timoni can replace an object that has an `items` list with its
+items.
+
+Check the module with
+[timoni mod vet](https://github.com/stefanprodan/timoni/blob/v0.38.0/cmd/timoni/mod_vet.go)
+and [timoni build demo ./module -n prod -o json](https://github.com/stefanprodan/timoni/blob/v0.38.0/cmd/timoni/build.go).
+Compare `List.items` with the rendered list at defaults and with the expected
+changes after an override. Check that
+[resource identities](0011-preserve-rendered-resource-identities.md) stay fixed.
+
+## Consequences
+
+**Positive.**
+
+- Users can supply Timoni values without a manual import step.
+
+**Negative.**
+
+- Compatibility depends on the Timoni workflow and CUE versions. Check both
+  together.
+- Vet cannot prove that a custom resource is valid without its schema.
+
+## Alternatives Considered
+
+**A1. Import the Timoni builder directly.** The
+[module builder](https://github.com/stefanprodan/timoni/blob/v0.38.0/internal/engine/module_builder.go)
+is internal to Timoni. We check the documented format with the CLI instead
+of copying the builder.
+
+**A2. Stop after CUE import.** The
+[Timoni guide](https://github.com/stefanprodan/timoni/blob/v0.38.0/docs/cue/module/import-resources.mdx)
+requires manual changes after import to create a usable module.
+
+## When this changes
+
+- **T1.** Revisit module generation when Timoni changes its schema or
+  publishes a supported Go module generator.
+
+Until one of these triggers fires, the decisions above are the intended
+design, not a temporary state.
