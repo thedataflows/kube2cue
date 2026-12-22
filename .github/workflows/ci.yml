@@ -23,7 +23,7 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+        uses: golangci/golangci-lint-action@9
         with:
           version: v2.16
       - name: gosec
@@ -37,7 +37,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
       - name: Install tools pinned in mise.toml
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01
+        uses: jdx/mise-action@5
         with:
           install_args: go cue timoni helm kustomize jq
       - name: Acceptance
