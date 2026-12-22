@@ -44,8 +44,9 @@ change only its source entry. Compare all other strings exactly.
 For Timoni, set the instance tags to `name=demo` and `namespace=prod`.
 Validate the instance against the published
 [instance schema](https://github.com/stefanprodan/timoni/blob/v0.38.0/api/v1alpha1/schema.go).
-The in-memory check uses overridable defaults in place of the concrete values
-file and checks `timoni.apply.app`. It does not load the upstream schema. The
+The in-memory check first verifies `timoni.apply.app` with the concrete
+defaults in the generated `values.cue`. For isolated edits, it overlays
+`values.cue` with overridable defaults. It does not load the upstream schema. The
 [Timoni acceptance check](0010-generate-a-timoni-module.md) runs the
 Timoni CLI against the generated module.
 

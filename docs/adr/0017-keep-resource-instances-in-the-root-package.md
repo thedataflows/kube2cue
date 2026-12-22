@@ -7,7 +7,7 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 
 # ADR 0017: Keep resource instances in the root package
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-22
 - **Supersedes**: none
 - **Superseded by**: none
@@ -18,8 +18,8 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 
 ## Context
 
-Today, standard CUE puts the resources in one file. Timoni puts them in
-`resources.cue`. With the proposed
+By default, standard CUE puts the resources in one file. Timoni puts them
+in `resources.cue`. With the
 [per-object layout](0014-select-the-output-layout-with-a-strategy.md), each
 instance still needs the root settings. Sorting by filename can change the
 order of the rendered objects.
@@ -30,7 +30,7 @@ order of the rendered objects.
 `--layout=per-object`, keep the instance files, configuration and ordered
 list in `package main`. Only the
 [kind definitions](0016-group-resource-definitions-by-kind.md) use a separate
-package. For example, two Deployments would produce this tree:
+package. For example, two Deployments produce this tree:
 
 ```text
 module/
@@ -50,6 +50,10 @@ declares a hidden CUE field. Derive a stable, unique field name from the
 object identity. Use the render position for an unnamed object. Read settings
 from the root `values` field. For example, `_deploymentShopApi` reads
 `values.deployment["shop-api"].replicas` for its replica count.
+
+When unnamed workloads share a kind and namespace, use their one-based
+render positions for filenames and `values.<kind>.<namespace>["@<position>"]`
+for settings without changing resource identities.
 
 If `shop-worker` came first, `resources.cue` contains this list:
 

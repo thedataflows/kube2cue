@@ -7,7 +7,7 @@ tags: [kube2cue, cue, timoni, cli, layout]
 
 # ADR 0014: Select the output layout with a strategy
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-22
 - **Supersedes**: none
 - **Superseded by**: none
@@ -19,39 +19,43 @@ tags: [kube2cue, cue, timoni, cli, layout]
 
 ## Context
 
-Today kube2cue writes [standard CUE](0009-generate-editable-standard-cue.md)
+By default, kube2cue writes [standard CUE](0009-generate-editable-standard-cue.md)
 in one file. `--timoni` writes a [module](0010-generate-a-timoni-module.md)
 in a new directory. Users who want to review one Deployment per file should
-not have to switch targets or give up shared definitions. The CLI has no
-`--layout` flag.
+not have to switch targets or give up shared definitions.
 
 ## Decision
 
 **L1. Select a layout strategy independently of the target.** Keep `--timoni`
 as the target selector. Use `--layout=single|structured|per-object` to place
 the same declarations in files and packages. Omitting `--layout` preserves
-the current output of each target.
+the default output of each target.
 
 | `--layout` | Standard CUE | Timoni |
 | --- | --- | --- |
-| Omitted | `single` | Current five-file module |
+| Omitted | `single` | Five-file module |
 | `single` | One file or stdout | Reject |
 | `structured` | Files by role | Module with a separate `definitions.cue` |
 | `per-object` | One file per instance | Module with one file per instance |
 
-For `single`, keep the current `-o` file and directory options. Timoni needs
-module metadata and a workflow, so it cannot use `single`. For all multi-file
-output, require `-o` or `--output` with a new directory. Reject stdout, a file
-destination or an unsupported combination before
+For `single`, keep the `-o` file and directory options. Timoni needs module
+metadata and a workflow, so it cannot use `single`. For all multi-file
+output, require `-o` or `--output` with a new directory. A trailing `/` is
+optional. For `structured` and `per-object`, reject a path ending in `.cue`
+unless it has an explicit trailing `/`. Reject stdout, a file destination
+or an unsupported combination before
 [publication](0013-publish-output-without-overwriting-user-files.md).
 
-Proposed commands:
+Examples:
 
 ```sh
 kube2cue --layout=single shop.yaml
-kube2cue --layout=structured -o shop/ shop.yaml
+kube2cue --layout=structured -o shop shop.yaml
 kube2cue --timoni --layout=per-object -o module/ shop.yaml
 ```
+
+In Go, `convert.GenerateLayout(sources, timoni, layout)` selects the layout.
+An empty layout gives the same output as `convert.Generate(sources, timoni)`.
 
 Each strategy places the
 [declarations](0015-separate-configuration-definitions-and-instances.md)

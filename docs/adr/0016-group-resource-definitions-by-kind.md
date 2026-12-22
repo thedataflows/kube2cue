@@ -7,7 +7,7 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 
 # ADR 0016: Group resource definitions by kind
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-22
 - **Supersedes**: none
 - **Superseded by**: none
@@ -17,8 +17,7 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 
 ## Context
 
-The proposed
-[per-object layout](0014-select-the-output-layout-with-a-strategy.md)
+The [per-object layout](0014-select-the-output-layout-with-a-strategy.md)
 lets users edit one resource at a time. Two Deployments
 can use the same definition without sharing their replica counts. A matching
 kind alone does not establish that two APIs have the same schema.

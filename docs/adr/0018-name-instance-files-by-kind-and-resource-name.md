@@ -7,7 +7,7 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 
 # ADR 0018: Name instance files by kind and resource name
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-22
 - **Supersedes**: none
 - **Superseded by**: none
@@ -17,7 +17,7 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 
 ## Context
 
-In the proposed `--layout=per-object`, a Service and a Deployment may both
+With `--layout=per-object`, a Service and a Deployment may both
 be named `shop-api`. Two Deployments in different namespaces may also have
 that name. Users need to find an instance by the name in the render.
 

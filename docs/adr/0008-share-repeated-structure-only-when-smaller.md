@@ -45,16 +45,15 @@ for syntax. Consider
 [trim.Files](https://github.com/cue-lang/cue/blob/v0.18.0/tools/trim/trim.go)
 only for fields that existing constraints imply. Never remove an override.
 
-Compare the formatted standard CUE before and after each rewrite. Count the
-helper and all references. Keep a rewrite only if it reduces the byte count
-and passes all [D6 checks](0012-verify-defaults-and-isolated-edits.md) for
-defaults and isolated edits. If a rewrite links independent settings, discard
-it even if the defaults match. Restore the last verified form after any failed
-rewrite. Stop conversion if a required setting or default fails in that form.
-
-The current implementation checks defaults during simplification. It checks
-isolated edits afterward. If an edit fails, conversion stops instead of
-undoing the rewrite.
+Compare the total formatted byte count of all output files before and after
+each rewrite for the same
+[target and layout](0014-select-the-output-layout-with-a-strategy.md).
+Count the helper, all references and imports. Keep a rewrite only if it
+reduces the byte count and passes all
+[D6 checks](0012-verify-defaults-and-isolated-edits.md) for defaults and
+isolated edits. If a rewrite links independent settings, discard it even if
+the defaults match. Restore the last verified form after any failed rewrite.
+Stop conversion if a required setting or default fails in that form.
 
 ## Consequences
 

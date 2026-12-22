@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/alecthomas/kong"
 
@@ -16,6 +17,7 @@ import (
 // GenerateCmd converts Kubernetes resources to a CUE package or a Timoni module.
 type GenerateCmd struct {
 	Timoni                 bool     `help:"Write a Timoni module directory. Requires --output."`
+	Layout                 string   `help:"Output layout: single, structured or per-object. Structured and per-object require a new output directory."`
 	Output                 string   `short:"o" placeholder:"PATH" help:"Output file or directory. A trailing / creates a new directory. Default: stdout."`
 	HelmValues             []string `short:"v" placeholder:"VALUES" sep:"none" group:"helm" help:"Helm values file. Repeat to apply in order."`
 	HelmName               string   `default:"release" group:"helm" help:"Helm release name."`
@@ -26,8 +28,21 @@ type GenerateCmd struct {
 
 // Validate rejects flag combinations before any input is read.
 func (c *GenerateCmd) Validate() error {
-	if c.Timoni && c.Output == "" {
-		return errors.New("--timoni requires --output DIR")
+	switch c.Layout {
+	case "":
+		if c.Timoni && c.Output == "" {
+			return errors.New("--timoni requires --output DIR")
+		}
+	case "single":
+		if c.Timoni {
+			return errors.New("--layout=single cannot be used with --timoni")
+		}
+	case "structured", "per-object":
+		if c.Output == "" || c.Output == "-" || strings.HasSuffix(c.Output, ".cue") {
+			return errors.New("structured and per-object layouts require --output DIR; append / for a directory ending in .cue")
+		}
+	default:
+		return errors.New("--layout must be single, structured or per-object")
 	}
 	return nil
 }
@@ -52,11 +67,11 @@ func (c *GenerateCmd) Run(kctx *kong.Context, stdin io.Reader) error {
 	if err != nil {
 		return err
 	}
-	files, err := convert.Generate(sources, c.Timoni)
+	files, err := convert.GenerateLayout(sources, c.Timoni, c.Layout)
 	if err != nil {
 		return err
 	}
-	return output.Write(c.Output, c.Timoni, files, kctx.Stdout)
+	return output.Write(c.Output, files, kctx.Stdout)
 }
 
 // pendingInput reports whether stdin has data. It does not read a terminal or

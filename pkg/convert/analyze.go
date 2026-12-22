@@ -3,12 +3,12 @@ package convert
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
-	"cuelang.org/go/cue/cuecontext"
 	"cuelang.org/go/cue/format"
 	"cuelang.org/go/cue/literal"
 	"cuelang.org/go/cue/token"
@@ -18,10 +18,14 @@ import (
 // model is the analyzed conversion shared by both output targets.
 type model struct {
 	objects  [][]byte       // D3 reference JSON, in order
+	ids      []objectID     // identities before simplification
 	locs     []string       // input location per object, parallel to objects
 	settings []setting      // editable settings, in source order
 	values   *ast.StructLit // editable defaults, including shared definitions
 	decls    []ast.Decl     // helpers plus `resources: [...]`; refers to settings as values.<path>
+	timoni   bool
+	layout   string
+	files    map[string][]byte // last verified output
 }
 
 // setting is one typed value under `values` and the single resource field it controls.
@@ -39,10 +43,15 @@ func analyze(sources []Source) (model, error) {
 	if err != nil {
 		return model{}, err
 	}
-	m := model{}
+	ids, err := objectIDs(objs)
+	if err != nil {
+		return model{}, err
+	}
+	m := model{ids: ids}
 	list := make([]ast.Expr, 0, len(objs))
-	names := map[[2]string]int{} // kind and name; more than one means several namespaces
-	for _, o := range objs {
+	names := map[[2]string]int{} // kind and name
+	unnamed := map[objectID]int{}
+	for i, o := range objs {
 		x, err := cuejson.Extract(o.loc, o.json)
 		if err != nil {
 			return model{}, fmt.Errorf("%s: %w", o.loc, err)
@@ -50,12 +59,24 @@ func analyze(sources []Source) (model, error) {
 		m.objects = append(m.objects, o.json)
 		m.locs = append(m.locs, o.loc)
 		list = append(list, x)
-		names[[2]string{str(get(x, "kind")), str(get(x, "metadata", "name"))}]++
+		names[[2]string{ids[i].Kind, ids[i].Metadata.Name}]++
+		if ids[i].Metadata.Name == "" {
+			unnamed[ids[i]]++
+		}
 	}
 	for i, x := range list {
-		m.settings = append(m.settings, workloadSettings(i, x, names[[2]string{str(get(x, "kind")), str(get(x, "metadata", "name"))}] > 1)...)
+		id := ids[i]
+		name := id.Metadata.Name
+		byNamespace := names[[2]string{id.Kind, name}] > 1
+		if unnamed[id] > 1 {
+			name = fmt.Sprintf("@%d", i+1) // Render position, not a Kubernetes name.
+		}
+		m.settings = append(m.settings, workloadSettings(i, x, name, byNamespace)...)
 	}
 	m.settings = append(m.settings, helmSettings(list)...)
+	if err := checkSettingPaths(m.settings); err != nil {
+		return model{}, err
+	}
 	m.values = tree(m.settings, func(s setting) ast.Expr {
 		if s.typ == "helm" {
 			return helmDefaults(concrete(s))
@@ -70,14 +91,14 @@ func analyze(sources []Source) (model, error) {
 // Deployments and StatefulSets with references to settings. Settings live
 // under values.<kind>.<name>, or values.<kind>.<namespace>.<name> when the
 // same kind and name exist in several namespaces.
-func workloadSettings(i int, obj ast.Expr, byNamespace bool) []setting {
+func workloadSettings(i int, obj ast.Expr, name string, byNamespace bool) []setting {
 	kind := str(get(obj, "kind"))
 	if get(obj, "apiVersion") == nil || str(get(obj, "apiVersion")) != "apps/v1" || (kind != "Deployment" && kind != "StatefulSet") {
 		return nil
 	}
-	base := []string{strings.ToLower(kind), str(get(obj, "metadata", "name"))}
+	base := []string{strings.ToLower(kind), name}
 	if byNamespace {
-		base = []string{base[0], str(get(obj, "metadata", "namespace")), base[1]}
+		base = []string{base[0], str(get(obj, "metadata", "namespace")), name}
 	}
 	at := func(sel ...cue.Selector) cue.Path {
 		return cue.MakePath(append([]cue.Selector{cue.Index(i)}, sel...)...)
@@ -117,21 +138,20 @@ func workloadSettings(i int, obj ast.Expr, byNamespace bool) []setting {
 // simplify removes repeated structure. Inside each workload it binds identical
 // selector and Pod labels; across resources it moves identical literal structs
 // into definitions. Settings stay out of shared structure, so each workload
-// keeps its own. A rewrite stays only if the output gets smaller and still
-// exports the input. The callers verify each setting on the final output.
+// keeps its own. Keep only smaller outputs that pass all verification checks.
 func simplify(m *model) error {
-	best, err := standard(*m)
+	files, err := m.render()
 	if err != nil {
 		return err
 	}
-	want, err := m.reference()
-	if err != nil {
-		return err
+	if err := m.verifyFiles(files); err != nil {
+		return fmt.Errorf("verify generated CUE: %w", err)
 	}
+	m.files = files
 	keep := func(undo func()) {
-		b, err := standard(*m)
-		if err == nil && len(b) < len(best) && m.same(cuecontext.New().CompileBytes(b), want) == nil {
-			best = b
+		candidate, err := m.render()
+		if err == nil && byteCount(candidate) < byteCount(m.files) && m.verifyFiles(candidate) == nil {
+			m.files = candidate
 			return
 		}
 		undo() // keep the last verified form
@@ -273,6 +293,23 @@ func equal(a, b ast.Expr) bool {
 
 func defaultValue(value, typ ast.Expr) ast.Expr {
 	return ast.NewBinExpr(token.OR, &ast.UnaryExpr{Op: token.MUL, X: value}, typ)
+}
+
+// A setting must be a unique leaf. Sorting paths puts each prefix next to
+// a descendant without changing the order of the generated settings.
+func checkSettingPaths(settings []setting) error {
+	paths := make([][]string, len(settings))
+	for i, s := range settings {
+		paths[i] = s.path
+	}
+	slices.SortFunc(paths, slices.Compare)
+	for i := 1; i < len(paths); i++ {
+		p, next := paths[i-1], paths[i]
+		if len(p) <= len(next) && slices.Equal(p, next[:len(p)]) {
+			return fmt.Errorf("conflicting setting path values.%s", strings.Join(p, "."))
+		}
+	}
+	return nil
 }
 
 // tree nests the settings by path, skipping settings where leaf returns nil.

@@ -27,12 +27,14 @@ Kustomize overlay         → build locally ──────────┤
   ┌─────────────────────────────────────────────────┘
   ↓
 One Kubernetes resource list
-  ↓ Add editable settings
-  ↓ Share repeated structures only if this reduces the CUE size
+  ↓ Add editable settings and select the target and layout
+  ↓ Share repeated structures only if this reduces the total CUE size
   ↓ Check the defaults and one edit per setting
   │
   │ kube2cue writes                        You run separately
-  ├─→ CUE (-o app.cue): values, resources  → cue export app.cue -e resources
+  ├─→ CUE file (-o app.cue)                → cue export app.cue -e resources
+  ├─→ --layout=structured -o shop          → (cd shop && cue export . -e resources)
+  ├─→ --layout=per-object -o objects       → (cd objects && cue export . -e resources)
   └─→ Timoni module (--timoni -o module/)  → timoni build demo ./module -n prod
 ```
 
@@ -66,7 +68,7 @@ go install github.com/thedataflows/kube2cue@latest
 ## Usage
 
 ```text
-kube2cue [generate] [<paths> ...] [flags]
+kube2cue [generate] [flags] [<paths> ...]
 kube2cue version
 ```
 
@@ -78,8 +80,22 @@ kube2cue version
 
 | Flag | Meaning |
 | --- | --- |
-| `--timoni` | Write a Timoni module. Needs `--output`. |
-| `-o`, `--output=PATH` | Output file or directory. A trailing `/` creates a new directory. Default: stdout. |
+| `--timoni` | Write a Timoni module. Requires a new output directory. |
+| `--layout=LAYOUT` | Choose `single`, `structured` or `per-object`. |
+| `-o`, `--output=PATH` | Write to a file or directory. Only single-file CUE can go to stdout. |
+
+The same [layout choices](docs/adr/0014-select-the-output-layout-with-a-strategy.md) apply to plain YAML, Helm charts and Kustomize overlays. The layout changes file placement, not the settings or the order of the rendered objects.
+
+| `--layout` | Standard CUE | With `--timoni` |
+| --- | --- | --- |
+| Omitted | One file or stdout | Five-file module |
+| `single` | One file or stdout | Not supported |
+| `structured` | Configuration, definitions and resources in separate files | Module with a separate `definitions.cue` |
+| `per-object` | One instance file per object and one definition file per kind | Module with the same instance and definition files |
+
+For single-file CUE, omit `-o` for stdout or use `-o app.cue` for a file. If you specify an existing directory or a new path ending in `/`, kube2cue writes `resources.cue` there.
+
+For `--timoni`, `--layout=structured` or `--layout=per-object`, use `-o NEW_DIR`. The directory must not exist. Both `-o shop` and `-o shop/` work. The two explicit multi-file layouts reject `-o shop.cue`. Use `-o shop.cue/` if the directory name must end in `.cue`.
 
 #### Helm flags
 
@@ -105,12 +121,12 @@ These flags apply to Helm charts.
 | `--no-color` | Disable colored logs. Env: `NO_COLOR`. |
 | `--p-prof`, `--p-prof-listen-on` | Start a pprof server (default `127.0.0.1:6060`). |
 
-Other flags also read `K2C_<FLAG>` variables, for example `K2C_OUTPUT`. kube2cue loads `.env`, `.local.env` and `.dev.env` from the current directory. Generated CUE goes to stdout. Logs and errors go to stderr.
+Other flags also read `K2C_<FLAG>` variables, for example `K2C_OUTPUT`. kube2cue loads `.env`, `.local.env` and `.dev.env` from the current directory. Logs and errors go to stderr.
 
 ### Plain YAML to CUE
 
 ```bash
-kube2cue app.yaml > app.cue
+kube2cue --layout=single app.yaml > app.cue
 ```
 
 For a Deployment `web` and a Service `web` in namespace `shop`, the output is:
@@ -160,7 +176,54 @@ echo 'values: deployment: web: replicas: 3' > override.cue
 cue export app.cue override.cue -e resources
 ```
 
-A workload setting has the key `values.<kind>.<name>`. If the input has the same kind and name in more than one namespace, the key is `values.<kind>.<namespace>.<name>`.
+A workload setting has the key `values.<kind>.<name>`. If the input has the same kind and name in more than one namespace, the key is `values.<kind>.<namespace>.<name>`. If two or more unnamed workloads share a kind and namespace, their settings use `values.<kind>.<namespace>["@<one-based position>"]` in render order without changing their resource identities.
+
+### Multi-file CUE
+
+Use the same `app.yaml` to generate either layout. Run `cue export` on the package, not on an individual file. Select `resources` to export only the ordered list.
+
+```bash
+kube2cue --layout=structured -o shop app.yaml
+(cd shop && cue export . -e resources)
+
+kube2cue --layout=per-object -o objects/ app.yaml
+(cd objects && cue export . -e resources)
+```
+
+```text
+shop/                       objects/
+  config.cue                  config.cue
+  definitions.cue             cue.mod/module.cue
+  resources.cue               definitions/deployment.cue
+                              definitions/service.cue
+                              deployment.web.cue
+                              service.web.cue
+                              resources.cue
+```
+
+In `structured`, `definitions.cue` holds reusable templates. In `per-object`, each instance imports its kind definition. The root `resources.cue` lists the instances in render order, regardless of filename. The definitions check common structure, not the full schema of a custom resource.
+
+Instance filenames use the lowercase kind, a dot and the full rendered name. For example, `configmap.web-config-k7t8m9.cue` keeps the Kustomize hash. If names collide, kube2cue adds the namespace, then the API group if needed. Two Deployments named `web` in `dev` and `prod` get `deployment.web-dev.cue` and `deployment.web-prod.cue`. Unnamed objects use their one-based render position, for example `deployment.1.cue`.
+
+For `per-object`, the kind, name, namespace if supplied, API group and version must each start with an ASCII letter or digit and contain only ASCII letters, digits, dots, underscores or hyphens. Colons are not allowed. kube2cue rejects `*_test.cue` and `*_tool.cue` because CUE skips them in normal packages. Use `--layout=structured` if a filename is unsupported.
+
+Both layouts use a closed `#Config` with typed defaults. For example, the replica setting in `config.cue` has this form:
+
+```cue
+package main
+
+#Config: deployment: web: replicas: *2 | int
+values: #Config
+```
+
+Use the same `override.cue` as for single-file CUE. Keep it outside the generated package so you can export either the defaults or the overrides:
+
+```bash
+(cd shop && cue export . ../override.cue -e resources)
+(cd objects && cue export . ../override.cue -e resources)
+```
+
+Only the Deployment replica count changes. `#Config` rejects unknown fields such as `repilcas` and wrong types such as `replicas: "3"`. Single-file CUE checks the type but has no closed `#Config`.
 
 ### Flux Helm values
 
@@ -192,7 +255,18 @@ kube2cue --timoni -o module/ app.yaml
 timoni build demo ./module -n prod
 ```
 
-The module has `timoni.cue`, `values.cue`, `config.cue`, `resources.cue` and `cue.mod/module.cue`.
+By default the module has `timoni.cue`, `values.cue`, `config.cue`, `resources.cue` and `cue.mod/module.cue`. To split the resources, select a layout when you generate the module:
+
+```bash
+kube2cue --timoni --layout=structured -o shop-module app.yaml
+timoni mod vet ./shop-module
+
+kube2cue --timoni --layout=per-object -o objects-module app.yaml
+echo 'values: deployment: web: replicas: 3' > web-values.cue
+timoni build demo ./objects-module -n prod -f web-values.cue -o json | jq .items
+```
+
+Timoni uses concrete defaults in `values.cue` and checks overrides against `#Config` in `config.cue`. Pass overrides with `-f`. The JSON build returns a Kubernetes `List`. Its `items` field contains the ordered resources.
 
 ### Helm chart and Kustomize overlay
 

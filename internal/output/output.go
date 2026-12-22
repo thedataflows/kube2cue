@@ -9,15 +9,17 @@ import (
 	"strings"
 )
 
-// Write publishes files. An empty path writes resources.cue to stdout.
-// A path with a trailing slash, or a Timoni module, becomes a new directory.
-// An existing directory receives resources.cue. Existing files are never overwritten.
-func Write(path string, timoni bool, files map[string][]byte, stdout io.Writer) error {
+// Write publishes files without overwriting existing files. Multiple files or a
+// trailing slash require a new directory. For a single file, an empty path means
+// stdout and an existing directory receives resources.cue.
+func Write(path string, files map[string][]byte, stdout io.Writer) error {
 	switch {
+	case path == "" && len(files) > 1:
+		return errors.New("multiple files require an output directory")
 	case path == "":
 		_, err := stdout.Write(files["resources.cue"])
 		return err
-	case timoni || strings.HasSuffix(path, "/"):
+	case len(files) > 1 || strings.HasSuffix(path, "/"):
 		return publishDir(path, files)
 	}
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
@@ -44,7 +46,7 @@ func publishFile(path string, data []byte) (err error) {
 }
 
 // publishDir stages files in a sibling directory and renames it to dir.
-// The rename fails if dir exists and is not empty.
+// The rename fails if dir exists.
 func publishDir(dir string, files map[string][]byte) (err error) {
 	dir = filepath.Clean(dir)
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".kube2cue-*")
@@ -57,7 +59,13 @@ func publishDir(dir string, files map[string][]byte) (err error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
+		// Distinct names can refer to the same file on this filesystem.
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, writeErr := f.Write(data)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
 			return err
 		}
 	}

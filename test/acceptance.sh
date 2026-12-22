@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance check for ADR 0001: the six input/output pairs and isolated edits.
+# Acceptance checks for the six input/output pairs, layouts and isolated edits.
 # The CLIs on PATH are the only authorities; kube2cue runs with
 # an empty PATH, so it cannot call them. Run `mise run acceptance` to get the
 # versions pinned in mise.toml.
@@ -235,7 +235,11 @@ ref helm "$OUT/helm.yaml"
 to_cue() {
 	local name=$1 path=$2; shift 2
 	PATH= "$TMP/kube2cue" "$@" "$path" > "$OUT/$name.cue" &&
-	cue export "$OUT/$name.cue" -e resources | jq -S . > "$OUT/$name.json" &&
+	check_cue "$name" "$OUT/$name.cue"
+}
+check_cue() {
+	local name=$1; shift
+	cue export "$@" -e resources | jq -S . > "$OUT/$name.json" &&
 	diff -u "$OUT/$name.ref.json" "$OUT/$name.json"
 }
 # to_timoni NAME PATH [HELM FLAGS]: convert PATH to a module, then compare
@@ -244,7 +248,11 @@ to_timoni() {
 	local name=$1 path=$2; shift 2
 	PATH= "$TMP/kube2cue" --timoni -o "$OUT/$name-mod" "$@" "$path" &&
 	timoni mod vet "$OUT/$name-mod" &&
-	timoni build demo "$OUT/$name-mod" -n prod -o json | jq -S .items > "$OUT/$name.json" &&
+	check_timoni "$name" "$OUT/$name-mod"
+}
+check_timoni() {
+	local name=$1; shift
+	timoni build demo "$@" -n prod -o json | jq -S .items > "$OUT/$name.json" &&
 	diff -u "$OUT/$name.ref.json" "$OUT/$name.json"
 }
 
@@ -262,12 +270,57 @@ jq '(.[] | select(.kind == "ConfigMap").data["values.yaml"]) = "server:\n  port:
 	"$OUT/kustomize.ref.json" > "$OUT/kustomize-edit.ref.json"
 
 cue_edit() {
-	cue export "$OUT/$1.cue" "$OUT/$1-edit.cue" -e resources | jq -S . > "$OUT/edit.json" &&
-	diff -u "$OUT/$1-edit.ref.json" "$OUT/edit.json"
+	check_cue "$1-edit" "$OUT/$1.cue" "$OUT/$1-edit.cue"
 }
 timoni_edit() {
-	timoni build demo "$OUT/$1-mod" -n prod -o json -f "$OUT/$1-edit.cue" | jq -S .items > "$OUT/edit.json" &&
-	diff -u "$OUT/$1-edit.ref.json" "$OUT/edit.json"
+	check_timoni "$1-edit" "$OUT/$1-mod" -f "$OUT/$1-edit.cue"
+}
+
+# Both targets must reject wrong types and misspelled fields.
+reject_invalid() {
+	local edit error prefix='deployment: "shop-api"'
+	local edits=('replicas: "3"' 'repilcas: 3')
+	if [[ $1 == kustomize ]]; then
+		prefix="helm: dev: \"$cm\": \"values.yaml\": server"
+		edits=('portTypo: 9090')
+	fi
+	shift
+	for edit in "${edits[@]}"; do
+		printf 'values: %s: %s\n' "$prefix" "$edit" > "$OUT/invalid.cue" || return 1
+		if error=$("$@" "$OUT/invalid.cue" 2>&1); then
+			echo "accepted invalid override: $edit" >&2
+			return 1
+		elif [[ $error != *"${edit%%:*}"* ]]; then
+			echo "unexpected error for $edit: $error" >&2
+			return 1
+		fi
+	done
+}
+
+# Load the package at its root so CUE resolves local imports.
+layout_cue() (
+	local dir="$OUT/$1-$2"
+	PATH= "$TMP/kube2cue" --layout="$1" -o "$dir" "$3" &&
+	cd "$dir" &&
+	check_cue "$2" . &&
+	check_cue "$2-edit" . "$OUT/$2-edit.cue" &&
+	reject_invalid "$2" cue export . -e resources || return 1
+	if [[ $1 == per-object && $2 == kustomize ]]; then
+		test -f "configmap.$cm.cue"
+	fi
+)
+layout_timoni() {
+	local dir="$OUT/$1-$2-mod"
+	PATH= "$TMP/kube2cue" --timoni --layout="$1" -o "$dir" "$3" &&
+	timoni mod vet "$dir" &&
+	check_timoni "$2" "$dir" &&
+	check_timoni "$2-edit" "$dir" -f "$OUT/$2-edit.cue" &&
+	timoni mod build "$dir" -v 1.0.0 -o "$dir.oci.tar" &&
+	test -s "$dir.oci.tar" &&
+	reject_invalid "$2" timoni build demo "$dir" -n prod -o json -f || return 1
+	if [[ $1 == per-object && $2 == kustomize ]]; then
+		test -f "$dir/configmap.$cm.cue"
+	fi
 }
 
 # pair NAME CHECK... prints ok or FAIL and keeps going.
@@ -285,5 +338,11 @@ pair "plain yaml -> cue edit" cue_edit plain
 pair "plain yaml -> timoni edit" timoni_edit plain
 pair "Flux values -> cue edit" cue_edit kustomize
 pair "Flux values -> timoni edit" timoni_edit kustomize
+for layout in structured per-object; do
+	pair "$layout plain -> cue" layout_cue "$layout" plain "$FIX/plain"
+	pair "$layout plain -> timoni" layout_timoni "$layout" plain "$FIX/plain"
+	pair "$layout Flux values -> cue" layout_cue "$layout" kustomize "$FIX/kustomize/overlays/prod"
+	pair "$layout Flux values -> timoni" layout_timoni "$layout" kustomize "$FIX/kustomize/overlays/prod"
+done
 [ "$fail" = 0 ] && echo "acceptance: all checks pass"
 exit "$fail"

@@ -7,7 +7,7 @@ tags: [kube2cue, cue, timoni, layout]
 
 # ADR 0015: Separate configuration, definitions and instances
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-22
 - **Supersedes**: none
 - **Superseded by**: none
@@ -32,9 +32,9 @@ definitions validate common structure. Equal values do not imply a shared
 setting. These definitions do not validate the full schema of a custom
 resource.
 
-The proposed standard CUE layouts place these declarations as follows:
+The standard CUE layouts place these declarations as follows:
 
-- Omitting `--layout` or using `--layout=single` keeps the current one-file
+- Omitting `--layout` or using `--layout=single` keeps the one-file
   output with typed defaults. Neither adds a closed `#Config`.
 - `structured` uses one root package. `config.cue` sets overridable defaults
   in `values` and validates them with a closed `#Config`. `definitions.cue`
@@ -48,17 +48,19 @@ The proposed standard CUE layouts place these declarations as follows:
   the definitions package to use the template in `definitions/deployment.cue`.
 
 Keep the [workload settings](0006-expose-independent-workload-settings.md)
-in `values` at the root. A CUE 0.18.0 prototype tested this default under
-an integer constraint:
+in `values` at the root. For example, `config.cue` in either multi-file
+layout can set the replica count for `web` as follows:
 
 ```cue
-#Config: {replicas: int}
-values: #Config & {replicas: *2 | _}
+package main
+
+#Config: deployment: web: replicas: *2 | int
+values: #Config
 ```
 
-Unifying `values.replicas` with `3` gave `3`. Replacing `*2 | _` with the
-concrete value `2` caused a conflict with `3`. This test covers CUE
-unification, not a generated layout.
+A second file can set `values: deployment: web: replicas: 3`. The integer
+constraint still applies. A concrete `2` instead of `*2 | int` would
+conflict with `3`.
 
 For each layout, check that changing `shop-api` to three replicas leaves
 `shop-worker` at two. Reject the string `"3"` for an integer setting. For
@@ -68,9 +70,8 @@ field such as `repilcas`.
 For [Timoni](0010-generate-a-timoni-module.md), keep concrete values in
 `values.cue`. Use Timoni to apply overrides. Keep `#Config` in `config.cue`,
 the workflow in `timoni.cue` and module metadata in `cue.mod/module.cue`.
-An explicit `structured` layout would separate templates and instances as
-in standard CUE. Without `--layout`, keep the current module with its
-templates in `resources.cue`.
+The `structured` and `per-object` layouts separate templates and instances
+as in standard CUE. Without `--layout`, keep the templates in `resources.cue`.
 
 ## Consequences
 

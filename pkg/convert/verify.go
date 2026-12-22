@@ -5,11 +5,52 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
 	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/cuecontext"
+	"cuelang.org/go/cue/load"
 )
+
+// verifyFiles loads the formatted package with its imports before publication.
+func (m model) verifyFiles(files map[string][]byte) error {
+	ctx := cuecontext.New()
+	if len(files) == 1 {
+		return verify(ctx.CompileBytes(files["resources.cue"]), m)
+	}
+	const dir = "/kube2cue/module"
+	cfg := &load.Config{Dir: dir, Overlay: map[string]load.Source{}}
+	for name, b := range files {
+		cfg.Overlay[path.Join(dir, name)] = load.FromBytes(b)
+	}
+	build := func() cue.Value {
+		return ctx.BuildInstance(load.Instances([]string{"."}, cfg)[0])
+	}
+	if m.timoni {
+		cfg.Tags = []string{"name=demo", "namespace=prod"}
+		// Check the shipped concrete values first. Timoni replaces them when
+		// merging overrides, so use overridable defaults for isolated edits.
+		want, err := m.reference()
+		if err != nil {
+			return err
+		}
+		if err := m.same(build(), want); err != nil {
+			return fmt.Errorf("verify Timoni defaults: %w", err)
+		}
+		if len(m.settings) == 0 {
+			return nil
+		}
+		b, err := formatPackage("main", &ast.Field{Label: ast.NewIdent("values"), Value: m.values})
+		if err != nil {
+			return err
+		}
+		cfg.Overlay[path.Join(dir, "values.cue")] = load.FromBytes(b)
+	}
+	return verify(build(), m)
+}
 
 // verify checks that v exports the D3 objects as `resources` and that each
 // setting changes only its target field. Errors name field paths, not values.
@@ -128,9 +169,16 @@ func number(b []byte) any {
 	return v
 }
 
-// same exports v.resources and compares it with want field by field.
+// same compares the exported list with want field by field.
 func (m model) same(v cue.Value, want []any) error {
-	b, err := v.LookupPath(cue.ParsePath("resources")).MarshalJSON()
+	if err := v.Validate(); err != nil {
+		return err
+	}
+	list := "resources"
+	if m.timoni {
+		list = "timoni.apply.app"
+	}
+	b, err := v.LookupPath(cue.ParsePath(list)).MarshalJSON()
 	if err != nil {
 		return fmt.Errorf("export resources: %w", err)
 	}

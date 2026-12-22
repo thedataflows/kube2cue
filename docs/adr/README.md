@@ -1,7 +1,7 @@
 ---
 type: Index
 title: Architecture decision records
-description: Accepted and proposed architecture decisions for kube2cue.
+description: Accepted architecture decisions for kube2cue.
 tags: [kube2cue, architecture, adr]
 ---
 
@@ -38,9 +38,6 @@ record with the same decision ID.
   Verify defaults and isolated edits.
 - [ADR 0013, P1](0013-publish-output-without-overwriting-user-files.md):
   Publish output without overwriting user files.
-
-## Proposed
-
 - [ADR 0014, L1](0014-select-the-output-layout-with-a-strategy.md):
   Select the output layout with a strategy.
 - [ADR 0015, L2](0015-separate-configuration-definitions-and-instances.md):

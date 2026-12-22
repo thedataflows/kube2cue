@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"cuelang.org/go/cue/ast"
-	"cuelang.org/go/cue/cuecontext"
 	"cuelang.org/go/cue/format"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
@@ -29,28 +28,48 @@ type object struct {
 	json []byte
 }
 
+type objectID struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Metadata   struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+	} `json:"metadata"`
+}
+
 // Generate converts the Kubernetes objects in sources to CUE files keyed by
 // relative path. The standard target writes only "resources.cue"; the
 // Timoni target writes a module directory.
 func Generate(sources []Source, timoni bool) (map[string][]byte, error) {
+	return GenerateLayout(sources, timoni, "")
+}
+
+// GenerateLayout selects single, structured or per-object output. An empty
+// layout keeps the target default: one CUE file or a five-file Timoni module.
+func GenerateLayout(sources []Source, timoni bool, layout string) (map[string][]byte, error) {
+	switch layout {
+	case "", "structured", "per-object":
+	case "single":
+		if timoni {
+			return nil, errors.New("--layout=single is incompatible with --timoni")
+		}
+	default:
+		return nil, fmt.Errorf("unsupported layout %q", layout)
+	}
 	m, err := analyze(sources)
 	if err != nil {
 		return nil, err
 	}
+	m.timoni, m.layout = timoni, layout
+	if timoni {
+		if err := checkTimoniObjects(m); err != nil {
+			return nil, err
+		}
+	}
 	if err := simplify(&m); err != nil {
 		return nil, err
 	}
-	if timoni {
-		return generateTimoni(m)
-	}
-	b, err := standard(m)
-	if err != nil {
-		return nil, err
-	}
-	if err := verify(cuecontext.New().CompileBytes(b), m); err != nil {
-		return nil, fmt.Errorf("verify generated CUE: %w", err)
-	}
-	return map[string][]byte{"resources.cue": b}, nil
+	return m.files, nil
 }
 
 // standard formats m as one CUE file with values and resources.
@@ -60,7 +79,7 @@ func standard(m model) ([]byte, error) {
 	return format.Node(f, format.Simplify())
 }
 
-// parseAll decodes all sources in order and rejects empty input and duplicates.
+// parseAll decodes all sources in order and rejects empty input.
 func parseAll(sources []Source) ([]object, error) {
 	var objs []object
 	for _, s := range sources {
@@ -73,24 +92,18 @@ func parseAll(sources []Source) ([]object, error) {
 	if len(objs) == 0 {
 		return nil, errors.New("no Kubernetes objects in input")
 	}
-	return objs, checkDuplicates(objs)
+	return objs, nil
 }
 
-// checkDuplicates rejects named objects with the same API group, kind,
+// objectIDs rejects named objects with the same API group, kind,
 // supplied namespace and name. Unnamed objects stay distinct by position.
-func checkDuplicates(objs []object) error {
+func objectIDs(objs []object) ([]objectID, error) {
+	ids := make([]objectID, len(objs))
 	seen := map[[4]string]string{}
-	for _, o := range objs {
-		var id struct {
-			APIVersion string `json:"apiVersion"`
-			Kind       string `json:"kind"`
-			Metadata   struct {
-				Name      string `json:"name"`
-				Namespace string `json:"namespace"`
-			} `json:"metadata"`
-		}
-		if err := json.Unmarshal(o.json, &id); err != nil {
-			return fmt.Errorf("%s: %w", o.loc, err)
+	for i, o := range objs {
+		id := &ids[i]
+		if err := json.Unmarshal(o.json, id); err != nil {
+			return nil, fmt.Errorf("%s: %w", o.loc, err)
 		}
 		if id.Metadata.Name == "" {
 			continue
@@ -101,11 +114,11 @@ func checkDuplicates(objs []object) error {
 		}
 		key := [4]string{group, id.Kind, id.Metadata.Namespace, id.Metadata.Name}
 		if prev, ok := seen[key]; ok {
-			return fmt.Errorf("%s: duplicate %s %q, first defined at %s", o.loc, id.Kind, id.Metadata.Name, prev)
+			return nil, fmt.Errorf("%s: duplicate %s %q, first defined at %s", o.loc, id.Kind, id.Metadata.Name, prev)
 		}
 		seen[key] = o.loc
 	}
-	return nil
+	return ids, nil
 }
 
 // parse splits a YAML stream into objects and expands v1 List items in order.
