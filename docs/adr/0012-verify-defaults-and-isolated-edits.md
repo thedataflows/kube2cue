@@ -32,6 +32,15 @@ for the output list. Compare its JSON field by field with the
 Ignore map key order and YAML spelling. Preserve scalar types, field presence,
 resource count, resource order and array order.
 
+Decode JSON numbers with `json.Number`. When their spellings differ, compare
+them as exact rational values with `big.Rat`. Equivalent exponent forms and
+signed zero compare equal. Do not convert through `float64`. Adjacent large
+integers remain distinct, and a number remains different from a string.
+
+```bash
+mise exec -- go test ./pkg/convert -run '^TestVerifyNumericValues$'
+```
+
 For each setting, start again with the defaults. Supply a different valid
 value. Compare the entire result with the reference after changing only the
 intended paths. Stop conversion if the required settings or defaults fail.
@@ -46,9 +55,12 @@ Validate the instance against the published
 [instance schema](https://github.com/stefanprodan/timoni/blob/v0.38.0/api/v1alpha1/schema.go).
 The in-memory check first verifies `timoni.apply.app` with the concrete
 defaults in the generated `values.cue`. For isolated edits, it overlays
-`values.cue` with overridable defaults. It does not load the upstream schema. The
+`values.cue` with separately generated overridable defaults. This verification
+file is not published. The overlay models isolated edits but cannot prove how
+the Timoni CLI merges the shipped concrete defaults. The in-memory check does
+not load the upstream schema. The
 [Timoni acceptance check](0010-generate-a-timoni-module.md) runs the
-Timoni CLI against the generated module.
+Timoni CLI against the generated module, including whole-list replacement.
 
 ## Consequences
 

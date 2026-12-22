@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -150,6 +151,111 @@ func TestGenerateLayout_Flux(t *testing.T) {
 			want := fluxResources(t, yamlJSON(t, distinct))
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("expected only service.port to change: %v", got)
+			}
+		})
+	}
+}
+
+func TestGenerateLayout_ListItems(t *testing.T) {
+	const list = "apiVersion: v1\nkind: List\nitems:\n"
+	targets := []struct {
+		name, layout string
+		timoni       bool
+	}{
+		{"single", "single", false}, {"structured", "structured", false}, {"per-object", "per-object", false},
+		{"timoni structured", "structured", true}, {"timoni per-object", "per-object", true},
+	}
+	t.Run("malformed", func(t *testing.T) {
+		for _, tt := range []struct{ name, in, want string }{
+			{"no type metadata", list + "- {metadata: {name: demo}}\n", "missing apiVersion or kind"},
+			{"missing kind", list + "- {apiVersion: v1, metadata: {name: demo}}\n", "missing apiVersion or kind"},
+			{"scalar", list + "- demo\n", "not a Kubernetes object"},
+			{"array", list + "- [demo]\n", "not a Kubernetes object"},
+		} {
+			for _, target := range targets {
+				t.Run(tt.name+" "+target.name, func(t *testing.T) {
+					files, err := convert.GenerateLayout([]convert.Source{{Path: "in.yaml", Data: []byte(tt.in)}}, target.timoni, target.layout)
+					if err == nil || files != nil {
+						t.Fatalf("want error and no output, got err=%v files=%d", err, len(files))
+					}
+					if !strings.Contains(err.Error(), "in.yaml: document 1 item 0") || !strings.Contains(err.Error(), tt.want) {
+						t.Errorf("error %q does not name the source, document, item and problem", err)
+					}
+				})
+			}
+		}
+	})
+	t.Run("valid", func(t *testing.T) {
+		const in = list + "- {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: b}}\n"
+		want := any(yamlJSON(t, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\n"))
+		for _, target := range targets {
+			t.Run(target.name, func(t *testing.T) {
+				var got any
+				switch {
+				case target.timoni:
+					got = timoniBuild(t, writeModule(t, in), "")
+				case target.layout == "single":
+					got = export(t, generate(t, convert.Source{Path: "in.yaml", Data: []byte(in)}))
+				default:
+					v, _ := loadLayout(t, target.layout, in)
+					got = layoutResources(t, v)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("item order changed\n got: %v\nwant: %v", got, want)
+				}
+			})
+		}
+	})
+}
+
+func dnsName(n int) string {
+	var labels []string
+	for n > 0 {
+		size := min(n, 63)
+		if n-size == 1 {
+			size--
+		}
+		labels = append(labels, strings.Repeat("a", size))
+		n -= size + 1
+	}
+	return strings.Join(labels, ".")
+}
+
+func TestGenerateLayout_LongResourceName(t *testing.T) {
+	for _, tt := range []struct {
+		size int
+		fits bool
+	}{{241, true}, {242, false}, {251, false}} {
+		t.Run(strconv.Itoa(tt.size), func(t *testing.T) {
+			name := dnsName(tt.size)
+			src := []convert.Source{{Path: "in.yaml", Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + "}\n")}}
+			v, _ := loadLayout(t, "structured", string(src[0].Data))
+			if got := layoutResources(t, v).([]any)[0].(map[string]any)["metadata"].(map[string]any)["name"]; got != name {
+				t.Errorf("structured layout changed the name to %q", got)
+			}
+			for _, timoni := range []bool{false, true} {
+				files, err := convert.GenerateLayout(src, timoni, "per-object")
+				if !tt.fits {
+					if err == nil || files != nil {
+						t.Errorf("timoni=%v: want error and no output, got err=%v files=%d", timoni, err, len(files))
+					} else if !strings.Contains(err.Error(), "configmap."+name+".cue") || !strings.Contains(err.Error(), "--layout=structured") {
+						t.Errorf("timoni=%v: error %q does not name the file and the structured layout", timoni, err)
+					}
+					continue
+				}
+				if err != nil || files["configmap."+name+".cue"] == nil {
+					t.Errorf("timoni=%v: want %s.cue, got err=%v files=%d", timoni, "configmap."+name+".cue", err, len(files))
+				}
+			}
+			if !tt.fits {
+				return
+			}
+			v, files := loadLayout(t, "per-object", string(src[0].Data))
+			if files["configmap."+name+".cue"] == nil {
+				t.Fatalf("missing configmap.%s.cue in %d files", name, len(files))
+			}
+			if got := layoutResources(t, v).([]any)[0].(map[string]any)["metadata"].(map[string]any)["name"]; got != name {
+				t.Errorf("per-object layout changed the name to %q", got)
 			}
 		})
 	}

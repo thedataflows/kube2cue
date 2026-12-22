@@ -34,6 +34,13 @@ omitted. Skip nonempty `targetPath` entries because they set a single Helm
 value. Leave Secrets, missing or invalid sources, non-map values and unrelated
 data alone.
 
+Collect all references before rewriting any ConfigMap. Key each source by
+supplied namespace, ConfigMap name and data key. If one source key has both a
+whole-values reference and a nonempty `targetPath` reference, leave its
+original string unchanged and expose no setting for it. This rule does not
+depend on input order. A `targetPath` reference in another namespace does not
+block the source. Other values-only keys in the same ConfigMap remain editable.
+
 Expose editable entries as nested defaults at
 `values.helm.<namespace>.<configmap-name>.<data-key>`. Use `""` when both
 resources omit the namespace. By default, omit `null`, `""`, `[]` and
@@ -51,6 +58,14 @@ Both targets use these settings before
 For [D6](0012-verify-defaults-and-isolated-edits.md), compare decoded
 YAML maps only for entries exposed under `values.helm`. Compare all other
 strings exactly. A nested edit must change only its source entry.
+
+Test both reference orders and a ConfigMap that follows its HelmReleases. A
+mixed-use key must keep its original string while a values-only key in the
+same ConfigMap uses `yaml.Marshal`.
+
+```bash
+mise exec -- go test ./pkg/convert -run '^TestGenerate_Flux(MixedTargetPath|TargetPathOtherNamespace)$'
+```
 
 ## Consequences
 

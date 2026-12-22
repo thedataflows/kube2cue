@@ -95,10 +95,21 @@ func load(path string, stdin io.Reader, opts Options) ([]convert.Source, error) 
 func discover(path string) ([]root, error) {
 	info, err := os.Stat(path)
 	if err != nil {
+		if link, lerr := os.Lstat(filepath.Clean(path)); lerr == nil && link.Mode()&fs.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s: broken symlink: %w", path, err)
+		}
 		return nil, err
 	}
 	if !info.IsDir() {
 		if kind := marker(path); kind != "" {
+			dir, name := filepath.Split(path)
+			if dir != "" {
+				dir, err = filepath.EvalSymlinks(dir)
+				if err != nil {
+					return nil, err
+				}
+				path = filepath.Join(dir, name)
+			}
 			if !isChartArchive(path) {
 				path = filepath.Dir(path)
 			}
@@ -107,6 +118,13 @@ func discover(path string) ([]root, error) {
 		return []root{{kind: "yaml", path: path, files: []string{path}}}, nil
 	}
 	var roots []root
+	dir, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if dir != filepath.Clean(path) {
+		path = dir
+	}
 	loose := root{kind: "yaml", path: path}
 	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -116,8 +134,8 @@ func discover(path string) ([]root, error) {
 			if p != path && strings.HasPrefix(d.Name(), ".") {
 				return filepath.SkipDir // .git, .cache and other tool state
 			}
-			if kind := dirMarker(p); kind != "" {
-				roots = append(roots, root{kind: kind, path: p})
+			if found := dirRoots(p); len(found) > 0 {
+				roots = append(roots, found...)
 				return filepath.SkipDir
 			}
 			return nil
@@ -160,13 +178,21 @@ func marker(path string) string {
 	return ""
 }
 
-func dirMarker(dir string) string {
+func dirRoots(dir string) []root {
+	var roots []root
 	for _, name := range []string{"Chart.yaml", "kustomization.yaml", "kustomization.yml", "Kustomization"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			return marker(name)
+		file := filepath.Join(dir, name)
+		if _, err := os.Stat(file); err != nil {
+			continue
+		}
+		if kind := marker(name); len(roots) == 0 || roots[len(roots)-1].kind != kind {
+			roots = append(roots, root{kind: kind, path: file})
 		}
 	}
-	return ""
+	if len(roots) == 1 {
+		roots[0].path = dir
+	}
+	return roots
 }
 
 func isChartArchive(path string) bool {

@@ -135,6 +135,8 @@ func instanceFields(stems []string) map[string]string {
 
 var fileComponent = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+const fileNameLimit = 255
+
 func cueSkips(stem string) bool {
 	return strings.HasSuffix(stem, "_test") || strings.HasSuffix(stem, "_tool")
 }
@@ -176,6 +178,9 @@ func instanceStems(ids []objectID) ([]string, error) {
 		}
 		if cueSkips(stems[i]) {
 			return nil, fmt.Errorf("CUE ignores %s.cue in normal packages", stems[i])
+		}
+		if len(stems[i])+len(".cue") > fileNameLimit {
+			return nil, fmt.Errorf("resource %d: %s.cue has %d bytes, over the %d-byte filename limit; use --layout=structured", i+1, stems[i], len(stems[i])+len(".cue"), fileNameLimit)
 		}
 		if seen[stems[i]] {
 			return nil, fmt.Errorf("filename collision: %s.cue", stems[i])

@@ -37,6 +37,13 @@ Require each nonempty document to be a mapping with `apiVersion` and
 path, document number and any item index with each object. Reject input
 that yields no objects.
 
+Reject a map or scalar in core `v1/List.items`. Validate every expanded item
+as a Kubernetes object with `apiVersion` and `kind` before selecting an output
+layout. An error names the source, document and zero-based item index. An `items` field
+on another kind is ordinary data. Keep its maps and scalar values unchanged.
+[T1](0010-generate-a-timoni-module.md) separately rejects a list-valued
+`items` field for Timoni.
+
 Preserve unknown kinds and fields, explicit null fields, empty collections
 and list order. Do not apply cluster defaults or remove fields that appear
 redundant. Reject duplicate mapping keys. Reject a repeated named object
@@ -46,7 +53,12 @@ Keep unnamed objects distinct by position.
 
 Compare `cue export -e resources` with expected JSON for a stream with a
 custom resource, a List, quoted scalars and nulls. Invalid input must
-leave no output.
+leave no output. Test malformed List items in every standard and Timoni
+layout, and preserve valid item order.
+
+```bash
+mise exec -- go test ./pkg/convert -run '^(TestGenerate_InvalidInput|TestGenerate_NonListItems|TestGenerateLayout_ListItems)$'
+```
 
 ## Consequences
 

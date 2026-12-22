@@ -26,6 +26,9 @@ func (m model) render() (map[string][]byte, error) {
 		return map[string][]byte{"resources.cue": b}, err
 	}
 
+	if m.timoni {
+		m.decls = timoniDecls(m.decls)
+	}
 	perObject := m.layout == "per-object"
 	parts := map[string][]ast.Decl{"resources.cue": m.withImports(m.decls)}
 	if m.layout != "" {

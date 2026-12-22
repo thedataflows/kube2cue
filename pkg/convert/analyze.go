@@ -143,23 +143,30 @@ func (o Options) workloadSettings(i int, obj ast.Expr, name string, byNamespace 
 // into definitions. Settings stay out of shared structure, so each workload
 // keeps its own. Keep only smaller outputs that pass all verification checks.
 func simplify(m *model) error {
+	return simplifyWithVerifier(m, m.verifyFiles)
+}
+
+func simplifyWithVerifier(m *model, verifyFiles func(map[string][]byte) error) error {
 	files, err := m.render()
 	if err != nil {
 		return err
 	}
-	if err := m.verifyFiles(files); err != nil {
+	if err := verifyFiles(files); err != nil {
 		return fmt.Errorf("verify generated CUE: %w", err)
 	}
 	m.files = files
-	keep := func(undo func()) {
+	keep := func(undo func()) bool {
 		candidate, err := m.render()
-		if err == nil && byteCount(candidate) < byteCount(m.files) && m.verifyFiles(candidate) == nil {
+		if err == nil && byteCount(candidate) < byteCount(m.files) && verifyFiles(candidate) == nil {
 			m.files = candidate
-			return
+			return true
 		}
 		undo() // keep the last verified form
+		return false
 	}
 	list := m.decls[0].(*ast.Field).Value.(*ast.ListLit)
+	size := byteCount(m.files)
+	var apply, undo []func()
 	for _, x := range list.Elts {
 		obj, _ := x.(*ast.StructLit)
 		sel := field(get(x, "spec", "selector"), "matchLabels")
@@ -168,9 +175,29 @@ func simplify(m *model) error {
 			continue
 		}
 		elts, selV, podV := obj.Elts, sel.Value, pod.Value
-		obj.Elts = append([]ast.Decl{&ast.LetClause{Ident: ast.NewIdent("selectorLabels"), Expr: sel.Value}}, obj.Elts...)
-		sel.Value, pod.Value = ast.NewIdent("selectorLabels"), ast.NewIdent("selectorLabels")
-		keep(func() { obj.Elts, sel.Value, pod.Value = elts, selV, podV })
+		rewrite := func() {
+			obj.Elts = append([]ast.Decl{&ast.LetClause{Ident: ast.NewIdent("selectorLabels"), Expr: selV}}, elts...)
+			sel.Value, pod.Value = ast.NewIdent("selectorLabels"), ast.NewIdent("selectorLabels")
+		}
+		revert := func() { obj.Elts, sel.Value, pod.Value = elts, selV, podV }
+		rewrite()
+		candidate, err := m.render()
+		if err != nil || byteCount(candidate) >= size {
+			revert()
+			continue
+		}
+		size = byteCount(candidate)
+		apply, undo = append(apply, rewrite), append(undo, revert)
+	}
+	if len(apply) > 0 && !keep(func() {
+		for _, revert := range undo {
+			revert()
+		}
+	}) {
+		for i, rewrite := range apply {
+			rewrite()
+			keep(undo[i])
+		}
 	}
 	// Shared defaults are independent at each use, unlike references to other settings.
 	roots := ast.NewList(list, get(m.values, "helm"))

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/big"
 	"path"
 	"slices"
 	"strings"
@@ -43,7 +44,7 @@ func (m model) verifyFiles(files map[string][]byte) error {
 		if len(m.settings) == 0 {
 			return nil
 		}
-		b, err := formatPackage("main", &ast.Field{Label: ast.NewIdent("values"), Value: m.values})
+		b, err := formatPackage("main", &ast.Field{Label: ast.NewIdent("values"), Value: editableValues(m.settings)})
 		if err != nil {
 			return err
 		}
@@ -227,6 +228,19 @@ func diff(got, want any, path string) string {
 			if p := diff(g[i], w[i], fmt.Sprintf("%s[%d]", path, i)); p != "" {
 				return p
 			}
+		}
+	case json.Number:
+		g, ok := got.(json.Number)
+		if !ok {
+			return path
+		}
+		if g == w {
+			return ""
+		}
+		a, aok := new(big.Rat).SetString(w.String())
+		b, bok := new(big.Rat).SetString(g.String())
+		if !aok || !bok || a.Cmp(b) != 0 {
+			return path
 		}
 	default:
 		if got != want {

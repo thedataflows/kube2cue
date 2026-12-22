@@ -12,7 +12,7 @@ tags: [kube2cue, kubernetes, input, helm, kustomize]
 - **Supersedes**: none
 - **Superseded by**: none
 - **Parent**: [ADR 0001 - Generate CUE from rendered Kubernetes resources](0001-generate-cue-from-rendered-kubernetes-resources.md)
-- **Related code**: [CLI](../../cmd/generate.go), [discovery](../../internal/input/input.go), [CLI tests](../../cmd/root_test.go)
+- **Related code**: [CLI](../../cmd/generate.go), [discovery](../../internal/input/input.go), [CLI tests](../../cmd/root_test.go), [symlink tests](../../cmd/input_link_test.go)
 
 ## Context
 
@@ -39,6 +39,17 @@ or `.tar.gz` format. A `Chart.yaml`, `kustomization.yaml`, `kustomization.yml`
 or `Kustomization` file selects its directory. Stop discovery there and let
 the renderer read the templates, values and patches.
 
+Treat alternative Kustomization filenames as one root. If `Chart.yaml` and a
+Kustomization marker occur in the same directory, report both paths as
+competing candidates. Do not select the first marker found.
+
+Follow an explicitly selected file or directory symlink. Resolve an explicit
+directory to its target before walking it, with or without a trailing slash.
+Normal path resolution also covers a symlinked parent followed by `..` in an
+explicit directory or marker path. Report a broken explicit link. Do not
+traverse directory symlinks found below the selected root. Pass such a linked
+directory explicitly to include it.
+
 Use a single unambiguous root. If several roots match, list the candidate
 paths on stderr and ask the user to pass the intended paths. List loose
 files separately when they occur alongside charts or Kustomizations.
@@ -46,7 +57,14 @@ Do not prompt on stdin. For ambiguous markers or non-resource YAML, report
 the path and the action needed to resolve the problem.
 
 Test stdin, multiple documents, local files and directories. Check that
-a mixed tree lists the candidates and explicit paths keep their order.
+a mixed tree lists the candidates and explicit paths keep their order. Test
+competing markers, explicit symlink spellings and marker paths through
+symlinked parents. Check that recursive discovery does not follow a nested
+directory symlink.
+
+```bash
+mise exec -- go test ./cmd -run '^(TestRun_CompetingMarkersNeedExplicitSelection|TestRun_DirectorySymlinkInput|TestRun_DotDotAfterDirectorySymlink|TestRun_DotDotAfterDirectorySymlinkMarker)$'
+```
 
 ## Consequences
 
@@ -59,8 +77,8 @@ a mixed tree lists the candidates and explicit paths keep their order.
 
 - Users must supply paths for mixed trees. Discovery cannot infer which
   environment they want.
-- The current directory check takes the first matching marker. It can miss
-  a conflict between markers in the same directory.
+- Recursive discovery skips nested directory symlinks. Users must pass those
+  directories explicitly.
 
 ## Alternatives Considered
 

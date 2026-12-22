@@ -13,9 +13,11 @@ tags: [kube2cue, kubernetes, cue, timoni]
 - **Superseded by**: none
 - **Parent**: [ADR 0001 - Generate CUE from rendered Kubernetes resources](0001-generate-cue-from-rendered-kubernetes-resources.md)
 - **Related code**: [module generator](../../pkg/convert/timoni.go),
+  [list merge helpers](../../pkg/convert/timoni_lists.go),
   [CLI](../../cmd/generate.go),
   [module tests](../../pkg/convert/timoni_test.go),
-  [acceptance check](../../test/acceptance.sh)
+  [acceptance check](../../test/acceptance.sh),
+  [Timoni CLI list checks](../../test/timoni.sh)
 
 ## Context
 
@@ -50,6 +52,21 @@ When `--output-empty-values` exposes an empty list, write `*[] | _` in
 lets Timoni replace it with a nonempty list and still export `[]` by
 default. `#Config` requires a list.
 
+Make every editable list replaceable, including a list nested in another list.
+Write its concrete list as an overridable default in `values.cue`. Timoni
+replaces the complete default list with the list from one
+override file. The replacement can be shorter, longer or empty, and its items
+can contain different fields. Default item fields do not survive the
+replacement.
+
+Generate `#Config` separately from the concrete defaults in `values.cue`.
+Remove default list values from the schema without removing its list, map and
+scalar constraints. This lets a replacement change list length and item fields
+while `#Config` still requires a list and checks the surrounding values.
+[D6](0012-verify-defaults-and-isolated-edits.md) uses separate editable
+defaults for its in-memory isolated-edit checks. Do not publish those defaults
+in place of the concrete `values.cue`.
+
 Reject objects that [Timoni would skip or expand](https://github.com/stefanprodan/timoni/blob/v0.38.0/internal/engine/resourceset.go)
 if that would change the
 [ordered list](0005-keep-one-ordered-list-of-kubernetes-objects.md).
@@ -63,6 +80,16 @@ Compare `List.items` with the rendered list at defaults and with the expected
 changes after an override. Check that
 [resource identities](0011-preserve-rendered-resource-identities.md) stay fixed.
 
+Run the shipped module through the Timoni CLI. The in-memory check substitutes
+editable defaults, so it cannot prove how Timoni merges the concrete file.
+The following script checks both multi-file layouts with default, shorter,
+longer, empty and different-field list overrides. It also populates a nested
+empty list, decodes the ConfigMap YAML and compares the complete result.
+
+```bash
+mise exec -- bash test/timoni.sh
+```
+
 ## Consequences
 
 **Positive.**
@@ -74,6 +101,8 @@ changes after an override. Check that
 - Compatibility depends on the Timoni workflow and CUE versions. Check both
   together.
 - Vet cannot prove that a custom resource is valid without its schema.
+- Timoni merges lists from multiple values files by index. Use one override
+  file per list for whole-list replacement.
 
 ## Alternatives Considered
 

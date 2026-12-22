@@ -196,3 +196,90 @@ data: {values.yaml: "port:  80"}
 		t.Error("unsupported or unresolved references changed the input")
 	}
 }
+
+func configMapData(t *testing.T, resources any) map[string]any {
+	t.Helper()
+	for _, o := range resources.([]any) {
+		if obj := o.(map[string]any); obj["kind"] == "ConfigMap" {
+			return obj["data"].(map[string]any)
+		}
+	}
+	t.Fatal("no ConfigMap in resources")
+	return nil
+}
+
+func TestGenerate_FluxMixedTargetPath(t *testing.T) {
+	const cm = `---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: prod}
+data:
+  values.yaml: "message:   hello  # sample"
+  other.yaml: "message:   hello  # sample"
+`
+	const target = `---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: nested, namespace: prod}
+spec:
+  valuesFrom: [{kind: ConfigMap, name: settings, targetPath: extra}]
+`
+	const values = `---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: full, namespace: prod}
+spec:
+  valuesFrom: [{kind: ConfigMap, name: settings}, {kind: ConfigMap, name: settings, valuesKey: other.yaml}]
+`
+	check := func(t *testing.T, data map[string]any) {
+		t.Helper()
+		if got := data["values.yaml"]; got != "message:   hello  # sample" {
+			t.Errorf("mixed-use key changed to %q", got)
+		}
+		if got := data["other.yaml"]; got != "message: hello\n" {
+			t.Errorf("values-only key = %q, want the yaml.Marshal form", got)
+		}
+	}
+	for _, tt := range []struct{ name, input string }{
+		{"target first", cm + target + values},
+		{"values first", cm + values + target},
+		{"configmap last", target + values + cm},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out := generate(t, convert.Source{Path: "flux.yaml", Data: []byte(tt.input)})
+			check(t, configMapData(t, export(t, out)))
+			v := cuecontext.New().CompileBytes(out)
+			if v.LookupPath(cue.ParsePath(`values.helm.prod.settings["values.yaml"]`)).Exists() {
+				t.Error("mixed-use key became a setting")
+			}
+			if !v.LookupPath(cue.ParsePath(`values.helm.prod.settings["other.yaml"]`)).Exists() {
+				t.Error("values-only key is not a setting")
+			}
+			check(t, configMapData(t, timoniBuild(t, writeModule(t, tt.input), "")))
+		})
+	}
+}
+
+func TestGenerate_FluxTargetPathOtherNamespace(t *testing.T) {
+	const input = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: prod}
+data: {values.yaml: "message:   hello  # sample"}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: nested, namespace: dev}
+spec:
+  valuesFrom: [{kind: ConfigMap, name: settings, targetPath: extra}]
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: full, namespace: prod}
+spec:
+  valuesFrom: [{kind: ConfigMap, name: settings}]
+`
+	out := generate(t, convert.Source{Path: "flux.yaml", Data: []byte(input)})
+	if got := configMapData(t, export(t, out))["values.yaml"]; got != "message: hello\n" {
+		t.Errorf("values.yaml = %q, want the yaml.Marshal form", got)
+	}
+}

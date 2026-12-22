@@ -3,8 +3,10 @@
 package setup
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	_ "net/http/pprof" // registers /debug/pprof handlers
 	"runtime"
@@ -17,8 +19,18 @@ import (
 
 // Dotenv loads .env, .local.env and .dev.env when they exist.
 // Variables already set in the environment win.
-func Dotenv() {
-	_ = godotenv.Load(".env", ".local.env", ".dev.env")
+func Dotenv() error {
+	var errs []error
+	for _, name := range []string{".env", ".local.env", ".dev.env"} {
+		err := godotenv.Load(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("load %s: invalid or unreadable environment file", name))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Logger sets the global log level and writes logs to w

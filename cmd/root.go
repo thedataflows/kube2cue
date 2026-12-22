@@ -54,7 +54,9 @@ func (cli *CLI) AfterApply(kctx *kong.Context) error {
 // Run executes the CLI with the given version. Generated CUE goes to stdout;
 // help, diagnostics and logs never do.
 func Run(version string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	setup.Dotenv()
+	if err := setup.Dotenv(); err != nil {
+		fmt.Fprintln(stderr, err)
+	}
 
 	var cli CLI
 	parser, err := kong.New(

@@ -470,3 +470,92 @@ func TestRun_ReadsPipe(t *testing.T) {
 	}
 	assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
 }
+
+func runSingle(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	err = cmd.Run("dev", append([]string{"--layout=single"}, args...), strings.NewReader(""), &out, &errOut)
+	return out.String(), errOut.String(), err
+}
+
+func assertRun(t *testing.T, want string, args ...string) {
+	t.Helper()
+	stdout, stderr, err := runSingle(t, args...)
+	if err != nil {
+		t.Fatalf("%v: %v\nstderr: %s", args, err, stderr)
+	}
+	assertResources(t, writeFile(t, "resources.cue", []byte(stdout)), want)
+}
+
+func TestRun_CompetingMarkersNeedExplicitSelection(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"Chart.yaml":         "apiVersion: v2\nname: demo\nversion: 0.1.0\n",
+		"templates/cm.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: helm-name\n",
+		"kustomization.yaml": "resources:\n- yaml-cm.yaml\n",
+		"yaml-cm.yaml":       "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: yaml-name\n",
+	})
+	chart, kust := filepath.Join(dir, "Chart.yaml"), filepath.Join(dir, "kustomization.yaml")
+	stdout, stderr, err := runSingle(t, dir)
+	if err == nil || stdout != "" || !strings.Contains(stderr, chart) || !strings.Contains(stderr, kust) {
+		t.Fatalf("want an error that lists both markers, got %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
+	}
+	assertRun(t, `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "helm-name"}}]`, chart)
+	assertRun(t, `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "yaml-name"}}]`, kust)
+}
+
+func TestRun_KustomizeAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k\n"
+	inside, outside := filepath.Join(dir, "app", "cm.yaml"), filepath.Join(dir, "shared", "cm.yaml")
+	writeTree(t, dir, map[string]string{
+		"app/cm.yaml":                 cm,
+		"shared/cm.yaml":              cm,
+		"app/kustomization.yaml":      "resources:\n- " + inside + "\n",
+		"external/kustomization.yaml": "resources:\n- " + outside + "\n",
+		"missing/kustomization.yaml":  "resources:\n- " + filepath.Join(dir, "absent.yaml") + "\n",
+	})
+	want := `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "k"}}]`
+	assertRun(t, want, filepath.Join(dir, "app"))
+	external := filepath.Join(dir, "external")
+	assertRun(t, want, "--kustomize-allow-external", external)
+	stdout, stderr, err := runSingle(t, external)
+	if err == nil || stdout != "" || !strings.Contains(stderr, "security") {
+		t.Errorf("want root restriction error, got %v, stdout: %q, stderr: %s", err, stdout, stderr)
+	}
+	_, stderr, err = runSingle(t, "--kustomize-allow-external", filepath.Join(dir, "missing"))
+	if err == nil || !strings.Contains(stderr, "missing reference") {
+		t.Errorf("want missing reference error, got %v, stderr: %s", err, stderr)
+	}
+}
+
+func TestRun_DirectorySymlinkInput(t *testing.T) {
+	dir := t.TempDir()
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k\n"
+	writeTree(t, dir, map[string]string{
+		"target/cm.yaml":             cm,
+		"elsewhere/other.yaml":       strings.Replace(cm, "name: k", "name: other", 1),
+		"overlay/kustomization.yaml": "resources:\n- cm.yaml\n",
+		"overlay/cm.yaml":            cm,
+	})
+	for link, target := range map[string]string{
+		"current":       "target",
+		"current-kust":  "overlay",
+		"target/nested": "../elsewhere",
+		"broken":        "absent",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := `[{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "k"}}]`
+	for _, input := range []string{"target", "current", "current/", "current-kust", "current-kust/"} {
+		assertRun(t, want, dir+"/"+input)
+	}
+	for _, input := range []string{"broken", "broken/"} {
+		stdout, stderr, err := runSingle(t, dir+"/"+input)
+		if err == nil || stdout != "" || !strings.Contains(stderr, "broken symlink") {
+			t.Errorf("%s: want a broken symlink error, got %v, stdout: %q, stderr: %s", input, err, stdout, stderr)
+		}
+	}
+}

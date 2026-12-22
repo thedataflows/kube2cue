@@ -13,7 +13,8 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 - **Superseded by**: none
 - **Parent**: [ADR 0017 - Keep resource instances in the root package](0017-keep-resource-instances-in-the-root-package.md)
 - **Related code**: [object identities](../../pkg/convert/convert.go),
-  [publication](../../internal/output/output.go)
+  [publication](../../internal/output/output.go),
+  [layout tests](../../pkg/convert/layout_test.go)
 
 ## Context
 
@@ -47,6 +48,15 @@ including a match with a file already on disk. Never overwrite a file or
 change a [resource identity](0011-preserve-rendered-resource-identities.md)
 to make a path unique.
 
+Reject a complete instance filename over 255 bytes before publication. Report
+the resource position, generated filename, actual byte count and 255-byte
+limit. Include `--layout=structured` in the diagnostic. Do not truncate or
+rename the resource. The structured layout preserves the full rendered name.
+
+```bash
+mise exec -- go test ./pkg/convert -run '^TestGenerateLayout_LongResourceName$'
+```
+
 ## Consequences
 
 **Positive.**
@@ -58,6 +68,8 @@ to make a path unique.
 
 - Adding an object with the same kind and name can change an existing
   filename. Reordering unnamed objects can also change their filenames.
+- A valid Kubernetes name can produce an overlong instance filename. Use the
+  structured layout for that resource set.
 
 ## Alternatives Considered
 

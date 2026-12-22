@@ -96,6 +96,7 @@ http_get "${base}/sha256sums.txt" "${tmp}/sha256sums.txt" \
 
 tar -xzf "${tmp}/${asset}" -C "$tmp" kube2cue
 mkdir -p "$BINDIR"
+[[ ! -d "${BINDIR}/kube2cue" ]] || die "install destination is a directory: ${BINDIR}/kube2cue"
 install -m 0755 "${tmp}/kube2cue" "${BINDIR}/kube2cue"
 
 printf '==> installed %s/kube2cue\n' "$BINDIR"

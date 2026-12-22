@@ -1,11 +1,14 @@
 package convert_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +49,12 @@ func writeModule(t *testing.T, input string) string {
 			t.Fatalf("missing %s in %d files", name, len(files))
 		}
 	}
+	writeFiles(t, dir, files)
+	return dir
+}
+
+func writeFiles(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
 	for name, b := range files {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -55,7 +64,6 @@ func writeModule(t *testing.T, input string) string {
 			t.Fatal(err)
 		}
 	}
-	return dir
 }
 
 // timoniBuild evaluates the module as `timoni build demo -n prod` does:
@@ -134,6 +142,58 @@ func TestGenerate_TimoniRejectsItems(t *testing.T) {
 	files, err := convert.Generate([]convert.Source{{Path: "in.yaml", Data: []byte(in)}}, true)
 	if err == nil || files != nil || !strings.Contains(err.Error(), "in.yaml") {
 		t.Fatalf("want error with source location and no output, got err=%v files=%d", err, len(files))
+	}
+}
+
+const fluxLists = `apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: demo, namespace: prod}
+spec: {valuesFrom: [{kind: ConfigMap, name: demo}]}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: demo, namespace: prod}
+data:
+  values.yaml: |
+    web: {port: 8080, env: [{name: FOO, value: retained}, {name: BAR}], volumes: [{name: tmp, items: []}]}
+    job: {port: 8080, env: [{name: FOO, value: retained}, {name: BAR}], volumes: [{name: tmp, items: []}]}
+`
+
+func TestGenerate_TimoniReplacesLists(t *testing.T) {
+	for _, layout := range []string{"", "structured", "per-object"} {
+		files, err := convert.GenerateLayout([]convert.Source{{Path: "in.yaml", Data: []byte(fluxLists)}}, true, layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		writeFiles(t, dir, files)
+		if all := bytes.Join(slices.Collect(maps.Values(files)), nil); !bytes.Contains(all, []byte("#job: {")) {
+			t.Errorf("layout %q: repeated Helm maps with lists are not shared", layout)
+		}
+		for _, tt := range []struct{ name, key, list string }{
+			{"default", "", ""},
+			{"shorter", "env", `[{"name": "NEW"}]`},
+			{"fewer fields", "env", `[{"name": "FOO"}, {"name": "BAR"}]`},
+			{"other fields", "env", `[{"name": "FOO", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}}]`},
+			{"longer", "env", `[{"name": "A"}, {"name": "B"}, {"name": "C"}]`},
+			{"empty", "env", `[]`},
+			{"nested empty", "volumes", `[{"name": "tmp", "items": [{"key": "a"}]}]`},
+		} {
+			t.Run(layout+"/"+tt.name, func(t *testing.T) {
+				values := func(resources any) any {
+					data := resources.([]any)[1].(map[string]any)["data"].(map[string]any)
+					return yamlJSON(t, data["values.yaml"].(string))[0]
+				}
+				want, override := values(any(yamlJSON(t, fluxLists))), ""
+				if tt.key != "" {
+					set(want, decode(t, tt.list), "web", tt.key)
+					override = `values: helm: prod: demo: "values.yaml": web: ` + tt.key + ": " + tt.list
+				}
+				if got := values(timoniBuild(t, dir, override)); !reflect.DeepEqual(got, want) {
+					t.Errorf("unexpected Helm values\n got: %v\nwant: %v", got, want)
+				}
+			})
+		}
 	}
 }
 

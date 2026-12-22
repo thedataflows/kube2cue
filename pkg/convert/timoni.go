@@ -37,8 +37,8 @@ func checkTimoniObjects(m model) error {
 	return nil
 }
 
-// Timoni merges lists by index, so an empty list cannot grow. Let an override
-// replace it instead. #Config still requires a list after the merge.
+// Timoni merges lists by index. Let an override replace the whole list instead.
+// #Config still requires a list after the merge.
 func timoniDefault(x ast.Expr) ast.Expr {
 	switch v := x.(type) {
 	case *ast.StructLit:
@@ -49,9 +49,7 @@ func timoniDefault(x ast.Expr) ast.Expr {
 		}
 		return out
 	case *ast.ListLit:
-		if len(v.Elts) == 0 {
-			return defaultValue(v, ast.NewIdent("_"))
-		}
+		return defaultValue(v, ast.NewIdent("_"))
 	}
 	return x
 }
@@ -66,7 +64,7 @@ func timoniConfig(m model) *ast.StructLit {
 	})
 	// A shared definition can replace any parent below helm.
 	if helm := field(m.values, "helm"); helm != nil {
-		config.Elts = append(config.Elts, helm)
+		config.Elts = append(config.Elts, &ast.Field{Label: helm.Label, Value: withoutListDefaults(helm.Value)})
 	}
 	return config
 }

@@ -48,12 +48,25 @@ only for fields that existing constraints imply. Never remove an override.
 Compare the total formatted byte count of all output files before and after
 each rewrite for the same
 [target and layout](0014-select-the-output-layout-with-a-strategy.md).
-Count the helper, all references and imports. Keep a rewrite only if it
-reduces the byte count and passes all
+Count the helper, all references and imports. Every accepted rewrite must
+reduce the byte count. The resulting output must pass all
 [D6 checks](0012-verify-defaults-and-isolated-edits.md) for defaults and
 isolated edits. If a rewrite links independent settings, discard it even if
-the defaults match. Restore the last verified form after any failed rewrite.
-Stop conversion if a required setting or default fails in that form.
+the defaults match.
+
+For selector and Pod label rewrites, apply and render one candidate at a time
+to build a group. Require each render to reduce the total byte count relative
+to the preceding render and revert a growing candidate immediately. These size
+prefilters do not run full package verification. Verify the grouped candidate
+once. If the group fails
+the size check or any D6 check, roll back the whole group and retry each
+candidate separately with the same size requirement and full D6 checks.
+Restore the last verified form after any failed rewrite. Stop conversion if a
+required setting or default fails in that form.
+
+```bash
+mise exec -- go test ./pkg/convert -run '^(TestSimplifyBatchesIndependentLabels|TestSimplifyDiscardsGrowingRewriteFromGroup|TestSimplify_DiscardsFailedRewrite)$'
+```
 
 ## Consequences
 
@@ -68,6 +81,7 @@ Stop conversion if a required setting or default fails in that form.
 
 - Each candidate needs another formatting pass. Short maps can remain
   repeated when the helper and references cost as much as the original.
+- A failed group can require separate package verification during fallback.
 
 ## Alternatives Considered
 

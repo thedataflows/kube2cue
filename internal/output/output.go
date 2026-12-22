@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // Write publishes files without overwriting existing files. Multiple files or a
@@ -19,11 +18,15 @@ func Write(path string, files map[string][]byte, stdout io.Writer) error {
 	case path == "":
 		_, err := stdout.Write(files["resources.cue"])
 		return err
-	case len(files) > 1 || strings.HasSuffix(path, "/"):
+	case len(files) > 1 || os.IsPathSeparator(path[len(path)-1]):
 		return publishDir(path, files)
 	}
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		path = filepath.Join(path, "resources.cue")
+		dir, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		path = filepath.Join(dir, "resources.cue")
 	}
 	return publishFile(path, files["resources.cue"])
 }
@@ -31,6 +34,10 @@ func Write(path string, files map[string][]byte, stdout io.Writer) error {
 // publishFile stages data next to path and links it into place.
 // The link fails if path exists, so user edits are never overwritten.
 func publishFile(path string, data []byte) (err error) {
+	path, err = resolved(path)
+	if err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".kube2cue-*")
 	if err != nil {
 		return err
@@ -48,7 +55,10 @@ func publishFile(path string, data []byte) (err error) {
 // publishDir stages files in a sibling directory and renames it to dir.
 // The rename fails if dir exists.
 func publishDir(dir string, files map[string][]byte) (err error) {
-	dir = filepath.Clean(dir)
+	dir, err = resolved(dir)
+	if err != nil {
+		return err
+	}
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".kube2cue-*")
 	if err != nil {
 		return err
@@ -70,6 +80,25 @@ func publishDir(dir string, files map[string][]byte) (err error) {
 		}
 	}
 	return os.Rename(tmp, dir)
+}
+
+func resolved(path string) (string, error) {
+	end := len(path)
+	for end > 0 && os.IsPathSeparator(path[end-1]) {
+		end--
+	}
+	if end == 0 {
+		return filepath.Clean(path), nil
+	}
+	parent, name := filepath.Split(path[:end])
+	if parent == "" {
+		parent = "."
+	}
+	dest, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dest, name), nil
 }
 
 // cleanup adds a staging cleanup error to a failed publish.

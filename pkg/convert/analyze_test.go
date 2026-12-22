@@ -2,6 +2,7 @@ package convert
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -88,6 +89,74 @@ func TestSimplify_RepeatedLabels(t *testing.T) {
 	}
 }
 
+func TestSimplifyBatchesIndependentLabels(t *testing.T) {
+	m, err := (Options{}).analyze([]Source{{Path: "deployments.yaml", Data: benchmarkDeployments(8, false)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	if err := simplifyWithVerifier(&m, func(files map[string][]byte) error {
+		calls++
+		return m.verifyFiles(files)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Errorf("got %d package verifications, want initial and grouped checks only", calls)
+	}
+}
+
+func TestSimplifyDiscardsGrowingRewriteFromGroup(t *testing.T) {
+	const deployment = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: %s}
+spec:
+  selector: {matchLabels: %s}
+  template:
+    metadata: {labels: %s}
+    spec:
+      containers: [{name: app, image: "shop:1"}]
+`
+	const long = "{app.kubernetes.io/name: shop, app.kubernetes.io/instance: prod, app.kubernetes.io/component: web}"
+	const short = "{a: b0}"
+	web := fmt.Sprintf(deployment, "web", long, long)
+	api := fmt.Sprintf(deployment, "api", short, short)
+	for _, layout := range []string{"single", "per-object"} {
+		for _, tt := range []struct{ name, src string }{
+			{"growing last", web + "---\n" + api},
+			{"growing first", api + "---\n" + web},
+		} {
+			t.Run(layout+"/"+tt.name, func(t *testing.T) {
+				m, err := (Options{}).analyze([]Source{{Path: "mixed.yaml", Data: []byte(tt.src)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.layout = layout
+				calls := 0
+				if err := simplifyWithVerifier(&m, func(files map[string][]byte) error {
+					calls++
+					return m.verifyFiles(files)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var out []byte
+				for _, b := range m.files {
+					out = append(out, b...)
+				}
+				if n := bytes.Count(out, []byte("let selectorLabels")); n != 1 {
+					t.Errorf("got %d label rewrites, want only the one that saves bytes\n%s", n, out)
+				}
+				if n := bytes.Count(out, []byte(`"b0"`)); n != 2 {
+					t.Errorf("got %d copies of the short label, want both kept inline\n%s", n, out)
+				}
+				if calls != 2 {
+					t.Errorf("got %d package verifications, want initial and grouped checks only", calls)
+				}
+			})
+		}
+	}
+}
+
 func TestGenerate_Deterministic(t *testing.T) {
 	src := []Source{{Path: "r.yaml", Data: []byte(repeated)}}
 	a, err := Generate(src, false)
@@ -120,13 +189,26 @@ spec:
       labels: {app.kubernetes.io/name: shop, app.kubernetes.io/instance: prod, app.kubernetes.io/component: web}
     spec:
       containers: [{name: app, image: "shop:1"}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: shop, app.kubernetes.io/instance: prod, app.kubernetes.io/component: api}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: shop, app.kubernetes.io/instance: prod, app.kubernetes.io/component: api}
+    spec:
+      containers: [{name: app, image: "shop:1"}]
 `
 	files, err := Generate([]Source{{Path: "c.yaml", Data: []byte(src)}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(files["resources.cue"], []byte("let selectorLabels")) {
-		t.Errorf("want the failed rewrite discarded\n%s", files["resources.cue"])
+	if n := bytes.Count(files["resources.cue"], []byte("let selectorLabels")); n != 1 {
+		t.Errorf("got %d label rewrites, want only the valid workload\n%s", n, files["resources.cue"])
 	}
 }
 

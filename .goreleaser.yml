@@ -5,6 +5,7 @@ archives:
       - goos: windows
         formats: zip
     files:
+      - LICENSE
       - README.md
     name_template: "{{ .ProjectName }}_{{ .Tag }}_{{ .Os }}_{{ .Arch }}"
 builds:

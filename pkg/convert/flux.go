@@ -17,7 +17,7 @@ import (
 // A release can precede its ConfigMap, and several releases can share it.
 func (o Options) helmSettings(objects []ast.Expr) []setting {
 	type source struct{ namespace, name, key string }
-	refs := map[source]bool{}
+	refs, targets := map[source]bool{}, map[source]bool{}
 	for _, obj := range objects {
 		if str(get(obj, "apiVersion")) != "helm.toolkit.fluxcd.io/v2" || str(get(obj, "kind")) != "HelmRelease" {
 			continue
@@ -32,12 +32,13 @@ func (o Options) helmSettings(objects []ast.Expr) []setting {
 			if str(get(entry, "kind")) != "ConfigMap" || name == "" {
 				continue
 			}
-			if target := get(entry, "targetPath"); target != nil && !equal(target, ast.NewString("")) {
-				continue
-			}
 			key := "values.yaml"
 			if k := get(entry, "valuesKey"); k != nil {
 				key = str(k)
+			}
+			if target := get(entry, "targetPath"); target != nil && !equal(target, ast.NewString("")) {
+				targets[source{ns, name, key}] = true
+				continue
 			}
 			refs[source{ns, name, key}] = true
 		}
@@ -59,7 +60,7 @@ func (o Options) helmSettings(objects []ast.Expr) []setting {
 			if key == "yaml" || key == "values" {
 				f.Label = ast.NewString(key)
 			}
-			if !refs[source{ns, name, key}] {
+			if s := (source{ns, name, key}); !refs[s] || targets[s] {
 				continue
 			}
 			x, err := cuejson.Extract(key, helmJSON(str(f.Value)))

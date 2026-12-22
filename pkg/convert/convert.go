@@ -153,23 +153,40 @@ func parse(s Source) ([]object, error) {
 			continue // empty document
 		}
 		loc := fmt.Sprintf("%s: document %d", s.Path, doc)
-		var head struct {
-			APIVersion string            `json:"apiVersion"`
-			Kind       string            `json:"kind"`
-			Items      []json.RawMessage `json:"items"`
+		apiVersion, kind, err := typeMeta(loc, j)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(j, &head); err != nil {
-			return nil, fmt.Errorf("%s: not a Kubernetes object: %w", loc, err)
-		}
-		if head.APIVersion == "" || head.Kind == "" {
-			return nil, fmt.Errorf("%s: missing apiVersion or kind", loc)
-		}
-		if head.APIVersion != "v1" || head.Kind != "List" {
+		if apiVersion != "v1" || kind != "List" {
 			objs = append(objs, object{loc: loc, json: j})
 			continue
 		}
-		for i, item := range head.Items {
-			objs = append(objs, object{loc: fmt.Sprintf("%s item %d", loc, i), json: item})
+		var list struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(j, &list); err != nil {
+			return nil, fmt.Errorf("%s: items must be a list: %w", loc, err)
+		}
+		for i, item := range list.Items {
+			at := fmt.Sprintf("%s item %d", loc, i)
+			if _, _, err := typeMeta(at, item); err != nil {
+				return nil, err
+			}
+			objs = append(objs, object{loc: at, json: item})
 		}
 	}
+}
+
+func typeMeta(loc string, j []byte) (string, string, error) {
+	var head struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+	}
+	if err := json.Unmarshal(j, &head); err != nil {
+		return "", "", fmt.Errorf("%s: not a Kubernetes object: %w", loc, err)
+	}
+	if head.APIVersion == "" || head.Kind == "" {
+		return "", "", fmt.Errorf("%s: missing apiVersion or kind", loc)
+	}
+	return head.APIVersion, head.Kind, nil
 }

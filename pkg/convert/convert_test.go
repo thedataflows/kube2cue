@@ -94,14 +94,48 @@ items:
 		t.Errorf("resources mismatch\n got: %v\nwant: %v", got, want)
 	}
 }
+
+func TestGenerate_NonListItems(t *testing.T) {
+	const baskets = `apiVersion: example.io/v1
+kind: Basket
+metadata: {name: demo}
+items: {apples: 2}
+---
+apiVersion: example.io/v1
+kind: Basket
+metadata: {name: scalar}
+items: 3
+`
+	const list = `---
+apiVersion: v1
+kind: List
+items:
+- apiVersion: v1
+  kind: ConfigMap
+  metadata: {name: a}
+- apiVersion: v1
+  kind: ConfigMap
+  metadata: {name: b}
+`
+	want := any(yamlJSON(t, baskets+"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\n"))
+	if got := export(t, generate(t, convert.Source{Path: "basket.yaml", Data: []byte(baskets + list)})); !reflect.DeepEqual(got, want) {
+		t.Errorf("resources mismatch\n got: %v\nwant: %v", got, want)
+	}
+	if got := timoniBuild(t, writeModule(t, baskets+list), ""); !reflect.DeepEqual(got, want) {
+		t.Errorf("Timoni resources mismatch\n got: %v\nwant: %v", got, want)
+	}
+}
+
 func TestGenerate_InvalidInput(t *testing.T) {
 	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: dev}\n"
 	tests := map[string]string{
-		"empty":          "---\n",
-		"missing kind":   "apiVersion: v1\nmetadata: {name: a}\n",
-		"not a mapping":  "- a\n- b\n",
-		"duplicate key":  "apiVersion: v1\nkind: ConfigMap\nkind: Secret\n",
-		"duplicate name": cm + "---\n" + cm,
+		"empty":             "---\n",
+		"missing kind":      "apiVersion: v1\nmetadata: {name: a}\n",
+		"not a mapping":     "- a\n- b\n",
+		"duplicate key":     "apiVersion: v1\nkind: ConfigMap\nkind: Secret\n",
+		"duplicate name":    cm + "---\n" + cm,
+		"list items map":    "apiVersion: v1\nkind: List\nitems: {a: 1}\n",
+		"list items scalar": "apiVersion: v1\nkind: List\nitems: 3\n",
 	}
 	for name, in := range tests {
 		t.Run(name, func(t *testing.T) {

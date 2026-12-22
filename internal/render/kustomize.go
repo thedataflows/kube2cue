@@ -107,7 +107,10 @@ func rejectRemote(dir string, seen map[string]bool) error {
 		}
 	}
 	for _, entry := range entries {
-		local := filepath.Join(dir, entry)
+		local := entry
+		if !filepath.IsAbs(entry) {
+			local = filepath.Join(dir, entry)
+		}
 		info, err := os.Stat(local)
 		if err != nil {
 			return fmt.Errorf("kustomize: %s: remote or missing reference %q; use a local path", dir, entry)
