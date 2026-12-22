@@ -42,7 +42,8 @@ func (m model) render() (map[string][]byte, error) {
 	}
 	if m.timoni {
 		files["timoni.cue"] = []byte(timoniWorkflow)
-		parts["values.cue"] = []ast.Decl{&ast.Field{Label: ast.NewIdent("values"), Value: tree(m.settings, concrete)}}
+		values := tree(m.settings, func(s setting) ast.Expr { return timoniDefault(concrete(s)) })
+		parts["values.cue"] = []ast.Decl{&ast.Field{Label: ast.NewIdent("values"), Value: values}}
 		parts["config.cue"] = []ast.Decl{&ast.Field{Label: ast.NewIdent("#Config"), Value: timoniConfig(m)}}
 		if m.layout != "" {
 			// Validate merged Timoni overrides, including nested Helm fields.

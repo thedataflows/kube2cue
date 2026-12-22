@@ -38,7 +38,7 @@ type setting struct {
 }
 
 // analyze decodes sources and exposes workload and Helm settings.
-func analyze(sources []Source) (model, error) {
+func (o Options) analyze(sources []Source) (model, error) {
 	objs, err := parseAll(sources)
 	if err != nil {
 		return model{}, err
@@ -71,9 +71,9 @@ func analyze(sources []Source) (model, error) {
 		if unnamed[id] > 1 {
 			name = fmt.Sprintf("@%d", i+1) // Render position, not a Kubernetes name.
 		}
-		m.settings = append(m.settings, workloadSettings(i, x, name, byNamespace)...)
+		m.settings = append(m.settings, o.workloadSettings(i, x, name, byNamespace)...)
 	}
-	m.settings = append(m.settings, helmSettings(list)...)
+	m.settings = append(m.settings, o.helmSettings(list)...)
 	if err := checkSettingPaths(m.settings); err != nil {
 		return model{}, err
 	}
@@ -91,7 +91,7 @@ func analyze(sources []Source) (model, error) {
 // Deployments and StatefulSets with references to settings. Settings live
 // under values.<kind>.<name>, or values.<kind>.<namespace>.<name> when the
 // same kind and name exist in several namespaces.
-func workloadSettings(i int, obj ast.Expr, name string, byNamespace bool) []setting {
+func (o Options) workloadSettings(i int, obj ast.Expr, name string, byNamespace bool) []setting {
 	kind := str(get(obj, "kind"))
 	if get(obj, "apiVersion") == nil || str(get(obj, "apiVersion")) != "apps/v1" || (kind != "Deployment" && kind != "StatefulSet") {
 		return nil
@@ -121,10 +121,13 @@ func workloadSettings(i int, obj ast.Expr, name string, byNamespace bool) []sett
 	for j, c := range cs.Elts {
 		f := field(c, "image")
 		name := str(get(c, "name"))
-		if f == nil || name == "" || str(f.Value) == "" {
+		if f == nil || name == "" {
 			continue
 		}
 		img := str(f.Value)
+		if img == "" && (!o.OutputEmptyValues || !equal(f.Value, ast.NewString(""))) {
+			continue
+		}
 		s := setting{
 			path: append(append([]string{}, base...), "containers", name, "image"), typ: "string", value: img, alt: img + "-changed",
 			target: at(cue.Str("spec"), cue.Str("template"), cue.Str("spec"), cue.Str("containers"), cue.Index(j), cue.Str("image")),

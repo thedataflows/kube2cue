@@ -83,6 +83,7 @@ kube2cue version
 | `--timoni` | Write a Timoni module. Requires a new output directory. |
 | `--layout=LAYOUT` | Choose `single`, `structured` or `per-object` (default). |
 | `-o`, `--output=PATH` | Specify a new directory. Only `--layout=single` accepts a file or stdout. |
+| `--output-empty-values` | Include explicit empty defaults in editable `values`. Off by default. |
 
 The same [layout choices](docs/adr/0014-select-the-output-layout-with-a-strategy.md) apply to plain YAML, Helm charts and Kustomize overlays. The layout changes file placement, not the settings or the order of the rendered objects.
 
@@ -247,6 +248,23 @@ Include the Flux `helm.toolkit.fluxcd.io/v2` HelmRelease and its `v1` ConfigMap 
 In CUE or Timoni, edit `values.helm.<namespace>.<configmap-name>.<data-key>`. For example, edit `values.helm.shop["web-config"]["values.yaml"].image.tag`. Releases that reference the same key share one setting. Use `""` for the namespace if both resources omit it.
 
 kube2cue writes the map back as a YAML string. Comments are lost and formatting can change. The ConfigMap name, including any hash suffix, stays fixed. kube2cue keeps the reference and any existing `reconcile.fluxcd.io/watch` label. A data change alone does not guarantee immediate Flux reconciliation.
+
+### Empty settings
+
+By default, kube2cue omits `null`, `""`, `[]` and `{}` from editable `values` in every CUE and Timoni layout. It keeps `false`, `0` and strings that contain only whitespace.
+
+For Flux Helm values, kube2cue checks nested maps and omits maps left empty. It keeps each nonempty list intact, including empty items and empty fields inside items.
+
+Use `--output-empty-values` to edit an explicit empty value. For example, a named Deployment container with `image: ""` gets an image setting with `""` as its default. A container without `image` gets no image setting.
+
+```bash
+kube2cue --output-empty-values -o objects-with-empty app.yaml
+kube2cue --timoni --output-empty-values -o module-with-empty app.yaml
+```
+
+For an editable empty list, kube2cue writes `*[] | _` in the Timoni module's `values.cue`. Timoni exports `[]` by default. You can override it with a nonempty list. `#Config` checks that the override is a list.
+
+The flag changes only which settings you can edit. With or without it, the exported resources keep explicit empty values, even when you override another setting.
 
 ### Timoni module
 

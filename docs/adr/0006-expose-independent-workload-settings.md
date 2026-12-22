@@ -28,9 +28,12 @@ want to change together.
 
 **D4. Give each workload its own typed settings.** Analyze the objects once
 for standard CUE and Timoni. Start with `apps/v1` Deployments and StatefulSets.
-Use the rendered values as defaults. Expose `spec.replicas` as an `int` and
-each named container's nonempty image as a `string`. Do not add missing
-fields or infer settings from arbitrary strings or Secret data.
+Use the rendered values as defaults. Expose `spec.replicas` as an `int`,
+including `0`, and each named container's nonempty image as a `string`.
+Keep an explicit `image: ""` in the resource. Only `--output-empty-values`
+makes it editable with `""` as the default. Missing fields have no rendered
+default. Do not add them or infer settings from arbitrary strings or Secret
+data.
 
 Use `values.<kind>.<name>` with the lowercase kind. If the same kind and name
 occur more than once, use `values.<kind>.<namespace>.<name>`. Append

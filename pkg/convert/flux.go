@@ -15,7 +15,7 @@ import (
 
 // helmSettings collects references first, then visits each ConfigMap key once.
 // A release can precede its ConfigMap, and several releases can share it.
-func helmSettings(objects []ast.Expr) []setting {
+func (o Options) helmSettings(objects []ast.Expr) []setting {
 	type source struct{ namespace, name, key string }
 	refs := map[source]bool{}
 	for _, obj := range objects {
@@ -68,12 +68,54 @@ func helmSettings(objects []ast.Expr) []setting {
 				continue
 			}
 			path := []string{"helm", ns, name, key}
-			f.Value = ast.NewCall(ast.NewSel(ast.NewIdent("yaml"), "Marshal"), ref(path))
+			complete := ref(path)
+			if !o.OutputEmptyValues {
+				fixed := takeEmptyValues(values)
+				if len(values.Elts) == 0 {
+					continue // Keep the original string if nothing is editable.
+				}
+				if len(fixed.Elts) != 0 {
+					complete = ast.NewBinExpr(token.AND, complete, fixed)
+				}
+			}
+			f.Value = ast.NewCall(ast.NewSel(ast.NewIdent("yaml"), "Marshal"), complete)
 			out = append(out, setting{path: path, typ: "helm", value: values,
 				target: cue.MakePath(cue.Index(i), cue.Str("data"), cue.Str(key))})
 		}
 	}
 	return out
+}
+
+// takeEmptyValues moves empty defaults out of the editable map. Lists stay intact.
+func takeEmptyValues(values *ast.StructLit) *ast.StructLit {
+	fixed := ast.NewStruct()
+	editable := values.Elts[:0]
+	for _, d := range values.Elts {
+		f := d.(*ast.Field)
+		switch v := f.Value.(type) {
+		case *ast.StructLit:
+			child := takeEmptyValues(v)
+			if len(child.Elts) != 0 || len(v.Elts) == 0 {
+				fixed.Elts = append(fixed.Elts, &ast.Field{Label: f.Label, Value: child})
+			}
+			if len(v.Elts) == 0 {
+				continue
+			}
+		case *ast.ListLit:
+			if len(v.Elts) == 0 {
+				fixed.Elts = append(fixed.Elts, f)
+				continue
+			}
+		case *ast.BasicLit:
+			if v.Kind == token.NULL || v.Kind == token.STRING && str(v) == "" {
+				fixed.Elts = append(fixed.Elts, f)
+				continue
+			}
+		}
+		editable = append(editable, f)
+	}
+	values.Elts = editable
+	return fixed
 }
 
 // helmJSON accepts a single document under the same YAML rules as Kubernetes.

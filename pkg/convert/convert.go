@@ -47,21 +47,33 @@ func Generate(sources []Source, timoni bool) (map[string][]byte, error) {
 // GenerateLayout selects single, structured or per-object output. An empty
 // layout keeps the target default: one CUE file or a five-file Timoni module.
 func GenerateLayout(sources []Source, timoni bool, layout string) (map[string][]byte, error) {
-	switch layout {
+	return Options{Timoni: timoni, Layout: layout}.Generate(sources)
+}
+
+// Options selects the output target, layout and editable defaults.
+type Options struct {
+	Timoni            bool
+	Layout            string // Empty uses the target default, as in GenerateLayout.
+	OutputEmptyValues bool   // Include explicit nulls, empty strings, lists and maps.
+}
+
+// Generate converts sources to files keyed by relative path.
+func (o Options) Generate(sources []Source) (map[string][]byte, error) {
+	switch o.Layout {
 	case "", "structured", "per-object":
 	case "single":
-		if timoni {
+		if o.Timoni {
 			return nil, errors.New("--layout=single is incompatible with --timoni")
 		}
 	default:
-		return nil, fmt.Errorf("unsupported layout %q", layout)
+		return nil, fmt.Errorf("unsupported layout %q", o.Layout)
 	}
-	m, err := analyze(sources)
+	m, err := o.analyze(sources)
 	if err != nil {
 		return nil, err
 	}
-	m.timoni, m.layout = timoni, layout
-	if timoni {
+	m.timoni, m.layout = o.Timoni, o.Layout
+	if o.Timoni {
 		if err := checkTimoniObjects(m); err != nil {
 			return nil, err
 		}

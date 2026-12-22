@@ -35,7 +35,7 @@ The module contains:
 
 - [Module metadata](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/cue.mod/module.cue)
   in `cue.mod/module.cue`.
-- [Concrete defaults](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/values.cue)
+- [Defaults](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/values.cue)
   in `values.cue` and the configuration schema in `config.cue`.
 - The ordered list in `resources.cue`. The CLI uses the
   [per-object layout](0014-select-the-output-layout-with-a-strategy.md) by
@@ -44,6 +44,11 @@ The module contains:
   `timoni.instance.config` and supplies the ordered resource list to
   `timoni.apply.app` under
   [API v1alpha1](https://github.com/stefanprodan/timoni/blob/v0.38.0/schemas/timoni.sh/core/v1alpha1/timoni.cue).
+
+When `--output-empty-values` exposes an empty list, write `*[] | _` in
+`values.cue`. A literal `[]` fixes the list length at zero. The expression
+lets Timoni replace it with a nonempty list and still export `[]` by
+default. `#Config` requires a list.
 
 Reject objects that [Timoni would skip or expand](https://github.com/stefanprodan/timoni/blob/v0.38.0/internal/engine/resourceset.go)
 if that would change the

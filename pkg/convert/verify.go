@@ -73,7 +73,12 @@ func verify(v cue.Value, m model) error {
 		}
 		target := s.target.Selectors()
 		if s.typ == "helm" {
-			path, alt := helmEdit(helmData(want, s)[s.path[3]])
+			// The resource also contains fixed defaults that cannot be edited.
+			visible, err := v.LookupPath(cue.MakePath(sels...)).MarshalJSON()
+			if err != nil {
+				return fmt.Errorf("setting values.%s: %w", strings.Join(s.path, "."), err)
+			}
+			path, alt := helmEdit(number(visible))
 			sels = append(sels, path...)
 			target = append(target, path...)
 			s.alt = alt

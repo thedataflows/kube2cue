@@ -65,7 +65,7 @@ spec:
 `
 
 func TestSimplify_RepeatedLabels(t *testing.T) {
-	m, err := analyze([]Source{{Path: "r.yaml", Data: []byte(repeated)}})
+	m, err := (Options{}).analyze([]Source{{Path: "r.yaml", Data: []byte(repeated)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ spec:
 `
 
 func TestSimplify_SharedAcrossWorkloads(t *testing.T) {
-	m, err := analyze([]Source{{Path: "s.yaml", Data: []byte(sharedSpec)}})
+	m, err := (Options{}).analyze([]Source{{Path: "s.yaml", Data: []byte(sharedSpec)}})
 	if err != nil {
 		t.Fatal(err)
 	}

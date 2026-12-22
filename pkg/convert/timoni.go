@@ -37,6 +37,25 @@ func checkTimoniObjects(m model) error {
 	return nil
 }
 
+// Timoni merges lists by index, so an empty list cannot grow. Let an override
+// replace it instead. #Config still requires a list after the merge.
+func timoniDefault(x ast.Expr) ast.Expr {
+	switch v := x.(type) {
+	case *ast.StructLit:
+		out := ast.NewStruct()
+		for _, d := range v.Elts {
+			f := d.(*ast.Field)
+			out.Elts = append(out.Elts, &ast.Field{Label: f.Label, Value: timoniDefault(f.Value)})
+		}
+		return out
+	case *ast.ListLit:
+		if len(v.Elts) == 0 {
+			return defaultValue(v, ast.NewIdent("_"))
+		}
+	}
+	return x
+}
+
 // Timoni merges overrides into concrete values before applying this schema.
 func timoniConfig(m model) *ast.StructLit {
 	config := tree(m.settings, func(s setting) ast.Expr {

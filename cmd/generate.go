@@ -17,6 +17,7 @@ import (
 // GenerateCmd converts Kubernetes resources to a CUE package or a Timoni module.
 type GenerateCmd struct {
 	Timoni                 bool     `help:"Write a Timoni module. Cannot be used with --layout=single."`
+	OutputEmptyValues      bool     `help:"Include empty strings, nulls, empty lists and empty maps in editable defaults."`
 	Layout                 string   `enum:"single,structured,per-object" default:"per-object" help:"Output layout: ${enum}. All layouts except single require a new output directory."`
 	Output                 string   `short:"o" placeholder:"PATH" help:"Output file or directory. A trailing / creates a new directory. With --layout=single, omit --output for stdout."`
 	HelmValues             []string `short:"v" placeholder:"VALUES" sep:"none" group:"helm" help:"Helm values file. Repeat to apply in order."`
@@ -56,7 +57,8 @@ func (c *GenerateCmd) Run(kctx *kong.Context, stdin io.Reader) error {
 	if err != nil {
 		return err
 	}
-	files, err := convert.GenerateLayout(sources, c.Timoni, c.Layout)
+	opts := convert.Options{Timoni: c.Timoni, Layout: c.Layout, OutputEmptyValues: c.OutputEmptyValues}
+	files, err := opts.Generate(sources)
 	if err != nil {
 		return err
 	}

@@ -96,6 +96,10 @@ configMapGenerator:
   - |
     values.yaml=server:
       port: 8080
+      note: ""
+      args: []
+      options: {}
+      tls: null
   - LOG_LEVEL=info
 EOF
 cat > "$FIX/kustomize/base/references.yaml" <<'EOF'
@@ -222,8 +226,21 @@ kustomize build "$FIX/kustomize/overlays/prod" > "$OUT/kustomize.yaml"
 helm template shop-api "$FIX/helm/shop" -n dev --include-crds \
 	-f "$FIX/helm/prod.yaml" -f "$FIX/helm/no-ingress.yaml" > "$OUT/helm.yaml"
 
+# Only the Flux ConfigMap entry can change YAML spelling and key order.
+helm_entry='.[] | select(.kind == "ConfigMap").data["values.yaml"]'
+sorted_resources() {
+	if [[ $1 != kustomize* ]]; then jq -S .; return; fi
+	local resources values
+	resources=$(jq -c .) &&
+	values=$(jq -er "$helm_entry" <<< "$resources" | cue export yaml: -) &&
+	jq -S --argjson values "$values" "($helm_entry) = \$values" <<< "$resources"
+}
+
 # ref decodes a YAML stream with cue to the sorted JSON list D3 must reproduce.
-ref() { cue import --list -o - "$2" | cue export - | jq -S 'map(select(. != null))' > "$OUT/$1.ref.json"; }
+ref() {
+	cue import --list -o - "$2" | cue export - | jq 'map(select(. != null))' |
+		sorted_resources "$1" > "$OUT/$1.ref.json"
+}
 for f in "$FIX"/plain/*.yaml; do cat "$f"; echo ---; done > "$OUT/plain.yaml"
 ref plain "$OUT/plain.yaml"
 ref kustomize "$OUT/kustomize.yaml"
@@ -239,7 +256,7 @@ to_cue() {
 }
 check_cue() {
 	local name=$1; shift
-	cue export "$@" -e resources | jq -S . > "$OUT/$name.json" &&
+	cue export "$@" -e resources | sorted_resources "$name" > "$OUT/$name.json" &&
 	diff -u "$OUT/$name.ref.json" "$OUT/$name.json"
 }
 # to_timoni NAME PATH [HELM FLAGS]: convert PATH to a module, then compare
@@ -252,7 +269,7 @@ to_timoni() {
 }
 check_timoni() {
 	local name=$1; shift
-	timoni build demo "$@" -n prod -o json | jq -S .items > "$OUT/$name.json" &&
+	timoni build demo "$@" -n prod -o json | jq .items | sorted_resources "$name" > "$OUT/$name.json" &&
 	diff -u "$OUT/$name.ref.json" "$OUT/$name.json"
 }
 
@@ -261,13 +278,16 @@ printf 'values: deployment: "shop-api": replicas: 3\n' > "$OUT/plain-edit.cue"
 jq 'map(if .kind == "Deployment" and .metadata.name == "shop-api" then .spec.replicas = 3 else . end)' \
 	"$OUT/plain.ref.json" > "$OUT/plain-edit.ref.json"
 
-# Use the name Kustomize wrote in the reference. Only the nested port changes.
+# Use the name Kustomize wrote in the reference. Each edit changes one server field.
 cm=$(jq -er '(.[] | select(.kind == "HelmRelease").spec.valuesFrom[0].name) as $name |
 	.[] | select(.kind == "ConfigMap" and .metadata.name == $name) |
 	.metadata.name | select(test("^prod-shop-values-[a-z0-9]{10}$"))' "$OUT/kustomize.ref.json")
 printf 'values: helm: dev: "%s": "values.yaml": server: port: 9090\n' "$cm" > "$OUT/kustomize-edit.cue"
-jq '(.[] | select(.kind == "ConfigMap").data["values.yaml"]) = "server:\n  port: 9090\n"' \
+jq "($helm_entry).server.port = 9090" \
 	"$OUT/kustomize.ref.json" > "$OUT/kustomize-edit.ref.json"
+printf 'values: helm: dev: "%s": "values.yaml": server: args: ["--debug"]\n' "$cm" > "$OUT/kustomize-args.cue"
+jq "($helm_entry).server.args = [\"--debug\"]" \
+	"$OUT/kustomize.ref.json" > "$OUT/kustomize-args.ref.json"
 
 cue_edit() {
 	check_cue "$1-edit" "$OUT/$1.cue" "$OUT/$1-edit.cue"
@@ -297,21 +317,32 @@ reject_invalid() {
 	done
 }
 
+# Both per-object packages expose editable defaults under values.
+check_values() (
+	local expected='{"server":{"port":8080}}'
+	if [[ $2 == --output-empty-values ]]; then
+		expected=$(jq "$helm_entry" "$OUT/kustomize.ref.json") || return 1
+	fi
+	cd "$1" && test -f "configmap.$cm.cue" &&
+	cue export "$3" -e values | jq -S --arg cm "$cm" '.helm.dev[$cm]["values.yaml"]' |
+		diff -u <(jq -S . <<< "$expected") -
+)
+
 # Load the package at its root so CUE resolves local imports.
 layout_cue() (
-	local dir="$OUT/$1-$2"
-	PATH= "$TMP/kube2cue" --layout="$1" -o "$dir" "$3" &&
+	local dir="$OUT/$1-$2${4:+-empty}"
+	PATH= "$TMP/kube2cue" --layout="$1" "${@:4}" -o "$dir" "$3" &&
 	cd "$dir" &&
 	check_cue "$2" . &&
 	check_cue "$2-edit" . "$OUT/$2-edit.cue" &&
 	reject_invalid "$2" cue export . -e resources || return 1
 	if [[ $1 == per-object && $2 == kustomize ]]; then
-		test -f "configmap.$cm.cue"
+		check_values . "${4:-}" .
 	fi
 )
 layout_timoni() {
-	local dir="$OUT/$1-$2-mod"
-	PATH= "$TMP/kube2cue" --timoni --layout="$1" -o "$dir" "$3" &&
+	local dir="$OUT/$1-$2-mod${4:+-empty}"
+	PATH= "$TMP/kube2cue" --timoni --layout="$1" "${@:4}" -o "$dir" "$3" &&
 	timoni mod vet "$dir" &&
 	check_timoni "$2" "$dir" &&
 	check_timoni "$2-edit" "$dir" -f "$OUT/$2-edit.cue" &&
@@ -319,7 +350,7 @@ layout_timoni() {
 	test -s "$dir.oci.tar" &&
 	reject_invalid "$2" timoni build demo "$dir" -n prod -o json -f || return 1
 	if [[ $1 == per-object && $2 == kustomize ]]; then
-		test -f "$dir/configmap.$cm.cue"
+		check_values "$dir" "${4:-}" values.cue
 	fi
 }
 
@@ -344,6 +375,10 @@ for layout in structured per-object; do
 	pair "$layout Flux values -> cue" layout_cue "$layout" kustomize "$FIX/kustomize/overlays/prod"
 	pair "$layout Flux values -> timoni" layout_timoni "$layout" kustomize "$FIX/kustomize/overlays/prod"
 done
+pair "empty Flux values -> cue" layout_cue per-object kustomize "$FIX/kustomize/overlays/prod" --output-empty-values
+pair "empty Flux values -> timoni" layout_timoni per-object kustomize "$FIX/kustomize/overlays/prod" --output-empty-values
+pair "empty Flux list -> timoni edit" check_timoni kustomize-args "$OUT/per-object-kustomize-mod-empty" \
+	-f "$OUT/kustomize-args.cue"
 pair "default plain -> cue" env PATH= "$TMP/kube2cue" -o "$OUT/plain-default" "$FIX/plain"
 pair "default cue layout" diff -ru "$OUT/per-object-plain" "$OUT/plain-default"
 pair "default timoni layout" diff -ru "$OUT/per-object-plain-mod" "$OUT/plain-mod"

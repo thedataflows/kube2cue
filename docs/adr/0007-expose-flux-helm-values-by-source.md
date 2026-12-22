@@ -25,7 +25,7 @@ of Helm values without a flag.
 
 ## Decision
 
-**F1. Expose one setting per referenced YAML map.** After checking for
+**F1. Group editable Helm values by source.** After checking for
 [workload settings](0006-expose-independent-workload-settings.md), scan the same
 objects for `helm.toolkit.fluxcd.io/v2` HelmReleases. For each ConfigMap
 reference in `spec.valuesFrom`, match a `v1` ConfigMap by name and supplied
@@ -34,10 +34,18 @@ omitted. Skip nonempty `targetPath` entries because they set a single Helm
 value. Leave Secrets, missing or invalid sources, non-map values and unrelated
 data alone.
 
-Expose the map as nested defaults at
+Expose editable entries as nested defaults at
 `values.helm.<namespace>.<configmap-name>.<data-key>`. Use `""` when both
-resources omit the namespace. Use CUE `yaml.Marshal` to write the map back
-as a string. Both targets use these settings before
+resources omit the namespace. By default, omit `null`, `""`, `[]` and
+`{}` from these defaults at each map level. Omit a map if no editable
+entries remain. Keep `false`, `0` and strings that contain only whitespace.
+Keep each nonempty list intact because removing an item shifts the items
+after it. With `--output-empty-values`, expose the original map.
+
+Helm can treat an absent key differently from an explicit empty value.
+Keep omitted entries in the ConfigMap even when another setting changes.
+Use CUE `yaml.Marshal` to write the complete map back as a string.
+Both targets use these settings before
 [simplification](0008-share-repeated-structure-only-when-smaller.md).
 
 For [D6](0012-verify-defaults-and-isolated-edits.md), compare decoded
