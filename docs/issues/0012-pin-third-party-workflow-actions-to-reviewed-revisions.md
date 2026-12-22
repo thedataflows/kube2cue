@@ -13,7 +13,7 @@ tags: [issue, ci, release, security]
 - **Labels**: [ci, release, security]
 - **Assignee**: none
 - **Related**: none
-- **Related code**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml#L25-L48), [`.github/workflows/release.yml`](../../.github/workflows/release.yml#L20-L37), [`mise.toml`](../../mise.toml#L4-L5), [`test/release.sh`](../../test/release.sh#L15-L34)
+- **Related code**: [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml#L25-L44), [`.github/workflows/release.yml`](../../.github/workflows/release.yml#L20-L37), [`mise.toml`](../../mise.toml#L4-L5)
 - **Closing commits**: none
 
 ## Summary
@@ -35,8 +35,9 @@ explicit GoReleaser version compatible with the local tool configuration.
 
 ## Local evidence
 
-The workflow files now pin these revisions. On 2026-12-22, `git ls-remote` and the
-GitHub API returned the same commit for each release tag.
+On 2026-12-22, commit `09b6e4a` pinned these revisions in the workflow files.
+At that time, `git ls-remote` and the GitHub API returned the same commit for each
+release tag.
 
 | Action | Release | Commit |
 | --- | --- | --- |
@@ -44,16 +45,24 @@ GitHub API returned the same commit for each release tag.
 | `jdx/mise-action` | v5.6.2 | `409a78585f16b1cb5a75497118d8054c35839b01` |
 | `goreleaser/goreleaser-action` | v7.3.0 | `a4f02ab5355a589de60d917a659ce617ed19b3de` |
 
-The release workflow selects GoReleaser v2.20.6. The local tool is also 2.20.6.
-`mise exec -- bash test/release.sh` passed. It checks the pins and the token
-permissions, then builds all six archives without publishing them.
+A release check passed against `09b6e4a`. It checked the pins and the token
+permissions, then built all six archives without publishing them. The local
+GoReleaser was 2.20.6. This result does not show the current pin status.
 
-Hosted CI has not run with these revisions. This issue stays open until it
-passes.
+## Current status
+
+Later commits changed the three actions back to mutable tags:
+
+- `golangci/golangci-lint-action@v9`
+- `jdx/mise-action@v5`
+- `goreleaser/goreleaser-action@v7`
+
+The release workflow still selects GoReleaser v2.20.6. This issue stays open
+until the workflows pin reviewed revisions and hosted CI passes with them.
 
 ## Acceptance Criteria
 
-- [x] The lint, mise and release actions use reviewed immutable revisions. The
+- [ ] The lint, mise and release actions use reviewed immutable revisions. The
       release tool version is explicit.
 - [ ] CI and release checks work without broader token permissions.
 

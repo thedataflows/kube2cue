@@ -221,6 +221,19 @@ cat > "$FIX/helm/no-ingress.yaml" <<'EOF'
 ingress: {enabled: false}
 EOF
 
+convert() {
+	local name=$1
+	shift
+	case $name in
+	plain) set -- "$@" "$FIX/plain" ;;
+	kustomize) set -- "$@" "$FIX/kustomize/overlays/prod" ;;
+	helm) set -- "$@" -v "$FIX/helm/prod.yaml" --helm-values "$FIX/helm/no-ingress.yaml" \
+		--helm-name shop-api --helm-namespace dev "$FIX/helm/shop" ;;
+	*) echo "unknown input: $name" >&2; return 1 ;;
+	esac
+	PATH='' "$TMP/kube2cue" "$@"
+}
+
 # --- authorities ----------------------------------------------------------
 kustomize build "$FIX/kustomize/overlays/prod" > "$OUT/kustomize.yaml"
 helm template shop-api "$FIX/helm/shop" -n dev --include-crds \
@@ -247,25 +260,24 @@ ref kustomize "$OUT/kustomize.yaml"
 ref helm "$OUT/helm.yaml"
 
 # --- the six pairs --------------------------------------------------------
-# to_cue NAME PATH [HELM FLAGS]: convert PATH with an empty PATH, then compare
+# to_cue NAME: convert the input with an empty PATH, then compare
 # `cue export -e resources` with the reference.
 to_cue() {
-	local name=$1 path=$2; shift 2
-	PATH= "$TMP/kube2cue" --layout=single "$@" "$path" > "$OUT/$name.cue" &&
-	check_cue "$name" "$OUT/$name.cue"
+	convert "$1" --layout=single > "$OUT/$1.cue" &&
+	check_cue "$1" "$OUT/$1.cue"
 }
 check_cue() {
 	local name=$1; shift
 	cue export "$@" -e resources | sorted_resources "$name" > "$OUT/$name.json" &&
 	diff -u "$OUT/$name.ref.json" "$OUT/$name.json"
 }
-# to_timoni NAME PATH [HELM FLAGS]: convert PATH to a module, then compare
+# to_timoni NAME: convert the input to a module, then compare
 # `timoni build demo -n prod` with the reference.
 to_timoni() {
-	local name=$1 path=$2; shift 2
-	PATH= "$TMP/kube2cue" --timoni -o "$OUT/$name-mod" "$@" "$path" &&
-	timoni mod vet "$OUT/$name-mod" &&
-	check_timoni "$name" "$OUT/$name-mod"
+	local dir="$OUT/$1-mod"
+	convert "$1" --timoni -o "$dir" &&
+	timoni mod vet "$dir" &&
+	check_timoni "$1" "$dir"
 }
 check_timoni() {
 	local name=$1; shift
@@ -320,66 +332,67 @@ reject_invalid() {
 # Both per-object packages expose editable defaults under values.
 check_values() (
 	local expected='{"server":{"port":8080}}'
-	if [[ $2 == --output-empty-values ]]; then
+	if [[ ${3:-} == --output-empty-values ]]; then
 		expected=$(jq "$helm_entry" "$OUT/kustomize.ref.json") || return 1
 	fi
 	cd "$1" && test -f "configmap.$cm.cue" &&
-	cue export "$3" -e values | jq -S --arg cm "$cm" '.helm.dev[$cm]["values.yaml"]' |
+	cue export "$2" -e values | jq -S --arg cm "$cm" '.helm.dev[$cm]["values.yaml"]' |
 		diff -u <(jq -S . <<< "$expected") -
 )
 
 # Load the package at its root so CUE resolves local imports.
 layout_cue() (
-	local dir="$OUT/$1-$2${4:+-empty}"
-	PATH= "$TMP/kube2cue" --layout="$1" "${@:4}" -o "$dir" "$3" &&
+	local layout=$1 name=$2
+	local dir="$OUT/$layout-$name${3:+-empty}"
+	convert "$name" --layout="$layout" "${@:3}" -o "$dir" &&
 	cd "$dir" &&
-	check_cue "$2" . &&
-	check_cue "$2-edit" . "$OUT/$2-edit.cue" &&
-	reject_invalid "$2" cue export . -e resources || return 1
-	if [[ $1 == per-object && $2 == kustomize ]]; then
-		check_values . "${4:-}" .
+	check_cue "$name" . &&
+	check_cue "$name-edit" . "$OUT/$name-edit.cue" &&
+	reject_invalid "$name" cue export . -e resources || return 1
+	if [[ $layout == per-object && $name == kustomize ]]; then
+		check_values . . "${@:3}"
 	fi
 )
 layout_timoni() {
-	local dir="$OUT/$1-$2-mod${4:+-empty}"
-	PATH= "$TMP/kube2cue" --timoni --layout="$1" "${@:4}" -o "$dir" "$3" &&
+	local layout=$1 name=$2
+	local dir="$OUT/$layout-$name-mod${3:+-empty}"
+	convert "$name" --timoni --layout="$layout" "${@:3}" -o "$dir" &&
 	timoni mod vet "$dir" &&
-	check_timoni "$2" "$dir" &&
-	check_timoni "$2-edit" "$dir" -f "$OUT/$2-edit.cue" &&
+	check_timoni "$name" "$dir" &&
+	check_timoni "$name-edit" "$dir" -f "$OUT/$name-edit.cue" &&
 	timoni mod build "$dir" -v 1.0.0 -o "$dir.oci.tar" &&
 	test -s "$dir.oci.tar" &&
-	reject_invalid "$2" timoni build demo "$dir" -n prod -o json -f || return 1
-	if [[ $1 == per-object && $2 == kustomize ]]; then
-		check_values "$dir" "${4:-}" values.cue
+	reject_invalid "$name" timoni build demo "$dir" -n prod -o json -f || return 1
+	if [[ $layout == per-object && $name == kustomize ]]; then
+		check_values "$dir" values.cue "${@:3}"
 	fi
 }
 
 # pair NAME CHECK... prints ok or FAIL and keeps going.
 pair() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name" >&2; fail=1; fi; }
-helm_flags=(-v "$FIX/helm/prod.yaml" --helm-values "$FIX/helm/no-ingress.yaml" --helm-name shop-api --helm-namespace dev)
 fail=0
 set +e
-pair "plain yaml -> cue" to_cue plain "$FIX/plain"
-pair "plain yaml -> timoni" to_timoni plain "$FIX/plain"
-pair "kustomize -> cue" to_cue kustomize "$FIX/kustomize/overlays/prod"
-pair "kustomize -> timoni" to_timoni kustomize "$FIX/kustomize/overlays/prod"
-pair "helm -> cue" to_cue helm "$FIX/helm/shop" "${helm_flags[@]}"
-pair "helm -> timoni" to_timoni helm "$FIX/helm/shop" "${helm_flags[@]}"
+pair "plain yaml -> cue" to_cue plain
+pair "plain yaml -> timoni" to_timoni plain
+pair "kustomize -> cue" to_cue kustomize
+pair "kustomize -> timoni" to_timoni kustomize
+pair "helm -> cue" to_cue helm
+pair "helm -> timoni" to_timoni helm
 pair "plain yaml -> cue edit" cue_edit plain
 pair "plain yaml -> timoni edit" timoni_edit plain
 pair "Flux values -> cue edit" cue_edit kustomize
 pair "Flux values -> timoni edit" timoni_edit kustomize
 for layout in structured per-object; do
-	pair "$layout plain -> cue" layout_cue "$layout" plain "$FIX/plain"
-	pair "$layout plain -> timoni" layout_timoni "$layout" plain "$FIX/plain"
-	pair "$layout Flux values -> cue" layout_cue "$layout" kustomize "$FIX/kustomize/overlays/prod"
-	pair "$layout Flux values -> timoni" layout_timoni "$layout" kustomize "$FIX/kustomize/overlays/prod"
+	pair "$layout plain -> cue" layout_cue "$layout" plain
+	pair "$layout plain -> timoni" layout_timoni "$layout" plain
+	pair "$layout Flux values -> cue" layout_cue "$layout" kustomize
+	pair "$layout Flux values -> timoni" layout_timoni "$layout" kustomize
 done
-pair "empty Flux values -> cue" layout_cue per-object kustomize "$FIX/kustomize/overlays/prod" --output-empty-values
-pair "empty Flux values -> timoni" layout_timoni per-object kustomize "$FIX/kustomize/overlays/prod" --output-empty-values
+pair "empty Flux values -> cue" layout_cue per-object kustomize --output-empty-values
+pair "empty Flux values -> timoni" layout_timoni per-object kustomize --output-empty-values
 pair "empty Flux list -> timoni edit" check_timoni kustomize-args "$OUT/per-object-kustomize-mod-empty" \
 	-f "$OUT/kustomize-args.cue"
-pair "default plain -> cue" env PATH= "$TMP/kube2cue" -o "$OUT/plain-default" "$FIX/plain"
+pair "default plain -> cue" convert plain -o "$OUT/plain-default"
 pair "default cue layout" diff -ru "$OUT/per-object-plain" "$OUT/plain-default"
 pair "default timoni layout" diff -ru "$OUT/per-object-plain-mod" "$OUT/plain-mod"
 [ "$fail" = 0 ] && echo "acceptance: all checks pass"

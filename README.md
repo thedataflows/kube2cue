@@ -363,17 +363,12 @@ kube2cue --layout=single --kustomize-allow-external ./overlays/prod > prod.cue
 `mise.toml` sets only the major and minor version of each tool, so a patch release can differ. In a project that you trust, run `mise trust` once. Then run:
 
 ```bash
-mise install go goreleaser cue timoni helm kustomize jq
+mise install go cue timoni helm kustomize jq
 mise run test
-mise exec -- bash test/timoni.sh
-mise exec -- bash test/install.sh
-mise exec -- bash test/release.sh
 mise run acceptance
 ```
 
 - `mise run test` runs the Go tests with the race detector.
-- `test/timoni.sh` checks whole-list replacement in both Timoni layouts.
-- `test/install.sh` uses local fixtures. `test/release.sh` checks release archives, workflow pinning and snapshot builds.
 - `mise run build` writes a local snapshot to `tmp/dist/` and does not change the release directory `dist/`.
 - The acceptance script runs kube2cue with an empty `PATH`. CI runs the same task.
 

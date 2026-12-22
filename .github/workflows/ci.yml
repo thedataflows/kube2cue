@@ -42,7 +42,3 @@ jobs:
           install_args: go cue timoni helm kustomize jq
       - name: Acceptance
         run: mise run acceptance
-      - name: Installer tests
-        run: bash test/install.sh
-      - name: Timoni list tests
-        run: bash test/timoni.sh

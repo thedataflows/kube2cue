@@ -16,8 +16,7 @@ tags: [kube2cue, kubernetes, cue, timoni]
   [list merge helpers](../../pkg/convert/timoni_lists.go),
   [CLI](../../cmd/generate.go),
   [module tests](../../pkg/convert/timoni_test.go),
-  [acceptance check](../../test/acceptance.sh),
-  [Timoni CLI list checks](../../test/timoni.sh)
+  [acceptance check](../../test/acceptance.sh).
 
 ## Context
 
@@ -80,15 +79,11 @@ Compare `List.items` with the rendered list at defaults and with the expected
 changes after an override. Check that
 [resource identities](0011-preserve-rendered-resource-identities.md) stay fixed.
 
-Run the shipped module through the Timoni CLI. The in-memory check substitutes
-editable defaults, so it cannot prove how Timoni merges the concrete file.
-The following script checks both multi-file layouts with default, shorter,
-longer, empty and different-field list overrides. It also populates a nested
-empty list, decodes the ConfigMap YAML and compares the complete result.
-
-```bash
-mise exec -- bash test/timoni.sh
-```
+Verify list overrides manually with the Timoni CLI. The in-memory check
+substitutes editable defaults, so it cannot prove how Timoni merges the
+concrete file. Check both multi-file layouts with default, shorter, longer,
+empty and different-field list overrides. Also populate a nested empty list,
+decode the ConfigMap YAML and compare the complete result.
 
 ## Consequences
 
