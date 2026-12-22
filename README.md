@@ -15,7 +15,7 @@ kube2cue renders its input once, then writes the result as CUE. It needs no `hel
 ## Features
 
 - Reads plain YAML (stdin, files, directories), local Helm charts and local Kustomizations.
-- Writes a CUE package (`resources` list) or a Timoni module.
+- Writes a CUE package (`resources` list) or a Timoni module. By default, both use one file per object in a new directory.
 - Adds settings for the replica count and container images of Deployments and StatefulSets, and removes repeated structure.
 - Makes Helm values in ConfigMaps editable when a Flux HelmRelease references them.
 - Checks the generated CUE against the input before it writes anything.
@@ -32,9 +32,9 @@ One Kubernetes resource list
   ↓ Check the defaults and one edit per setting
   │
   │ kube2cue writes                        You run separately
-  ├─→ CUE file (-o app.cue)                → cue export app.cue -e resources
+  ├─→ -o objects (default: per-object)     → (cd objects && cue export . -e resources)
+  ├─→ --layout=single -o app.cue           → cue export app.cue -e resources
   ├─→ --layout=structured -o shop          → (cd shop && cue export . -e resources)
-  ├─→ --layout=per-object -o objects       → (cd objects && cue export . -e resources)
   └─→ Timoni module (--timoni -o module/)  → timoni build demo ./module -n prod
 ```
 
@@ -81,21 +81,21 @@ kube2cue version
 | Flag | Meaning |
 | --- | --- |
 | `--timoni` | Write a Timoni module. Requires a new output directory. |
-| `--layout=LAYOUT` | Choose `single`, `structured` or `per-object`. |
-| `-o`, `--output=PATH` | Write to a file or directory. Only single-file CUE can go to stdout. |
+| `--layout=LAYOUT` | Choose `single`, `structured` or `per-object` (default). |
+| `-o`, `--output=PATH` | Specify a new directory. Only `--layout=single` accepts a file or stdout. |
 
 The same [layout choices](docs/adr/0014-select-the-output-layout-with-a-strategy.md) apply to plain YAML, Helm charts and Kustomize overlays. The layout changes file placement, not the settings or the order of the rendered objects.
 
 | `--layout` | Standard CUE | With `--timoni` |
 | --- | --- | --- |
-| Omitted | One file or stdout | Five-file module |
+| Omitted | `per-object` | `per-object` |
 | `single` | One file or stdout | Not supported |
 | `structured` | Configuration, definitions and resources in separate files | Module with a separate `definitions.cue` |
 | `per-object` | One instance file per object and one definition file per kind | Module with the same instance and definition files |
 
-For single-file CUE, omit `-o` for stdout or use `-o app.cue` for a file. If you specify an existing directory or a new path ending in `/`, kube2cue writes `resources.cue` there.
+The default `per-object` layout and `structured` require `-o NEW_DIR`. The directory must not exist. Use `-o shop` or `-o shop/`. Both layouts reject `-o -` and `-o shop.cue`. Use `-o shop.cue/` if the directory name must end in `.cue`.
 
-For `--timoni`, `--layout=structured` or `--layout=per-object`, use `-o NEW_DIR`. The directory must not exist. Both `-o shop` and `-o shop/` work. The two explicit multi-file layouts reject `-o shop.cue`. Use `-o shop.cue/` if the directory name must end in `.cue`.
+With `--layout=single`, omit `-o` for stdout or use `-o app.cue` for a file. If you specify an existing directory or a new path ending in `/`, kube2cue writes `resources.cue` there.
 
 #### Helm flags
 
@@ -186,7 +186,7 @@ Use the same `app.yaml` to generate either layout. Run `cue export` on the packa
 kube2cue --layout=structured -o shop app.yaml
 (cd shop && cue export . -e resources)
 
-kube2cue --layout=per-object -o objects/ app.yaml
+kube2cue -o objects/ app.yaml
 (cd objects && cue export . -e resources)
 ```
 
@@ -255,7 +255,7 @@ kube2cue --timoni -o module/ app.yaml
 timoni build demo ./module -n prod
 ```
 
-By default the module has `timoni.cue`, `values.cue`, `config.cue`, `resources.cue` and `cue.mod/module.cue`. To split the resources, select a layout when you generate the module:
+The default module uses the `per-object` layout and adds `timoni.cue` and `values.cue`. Use `--layout=structured` to keep the instances together in `resources.cue`. The following examples check a structured module and override a setting in a per-object module:
 
 ```bash
 kube2cue --timoni --layout=structured -o shop-module app.yaml
@@ -271,8 +271,8 @@ Timoni uses concrete defaults in `values.cue` and checks overrides against `#Con
 ### Helm chart and Kustomize overlay
 
 ```bash
-kube2cue -v prod.yaml -v no-ingress.yaml --helm-name shop --helm-namespace prod ./chart > shop.cue
-kube2cue ./overlays/prod > prod.cue
+kube2cue --layout=single -v prod.yaml -v no-ingress.yaml --helm-name shop --helm-namespace prod ./chart > shop.cue
+kube2cue --layout=single ./overlays/prod > prod.cue
 ```
 
 If a directory holds more than one chart or Kustomization, kube2cue lists them on stderr and stops. Pass the path of the one you want.
@@ -280,7 +280,7 @@ If a directory holds more than one chart or Kustomization, kube2cue lists them o
 A Kustomization can name a local base, patch or file outside its own directory. kube2cue rejects this by default. To allow it for local files you trust, add `--kustomize-allow-external`:
 
 ```bash
-kube2cue --kustomize-allow-external ./overlays/prod > prod.cue
+kube2cue --layout=single --kustomize-allow-external ./overlays/prod > prod.cue
 ```
 
 ## Tested versions

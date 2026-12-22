@@ -12,18 +12,20 @@ import (
 	"testing"
 
 	"github.com/thedataflows/kube2cue/cmd"
+	"github.com/thedataflows/kube2cue/pkg/convert"
 )
 
 func TestRun_LayoutSingle(t *testing.T) {
-	var omitted, single bytes.Buffer
-	if err := cmd.Run("dev", nil, strings.NewReader(twoDocs), &omitted, io.Discard); err != nil {
+	want, err := convert.Generate([]convert.Source{{Path: "-", Data: []byte(twoDocs)}}, false)
+	if err != nil {
 		t.Fatal(err)
 	}
+	var single bytes.Buffer
 	if err := cmd.Run("dev", []string{"--layout=single"}, strings.NewReader(twoDocs), &single, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(omitted.Bytes(), single.Bytes()) || strings.Contains(single.String(), "#Config:") {
-		t.Fatal("single must preserve the default output without a closed #Config")
+	if !bytes.Equal(want["resources.cue"], single.Bytes()) || strings.Contains(single.String(), "#Config:") {
+		t.Fatal("single must preserve the library default output without a closed #Config")
 	}
 }
 
@@ -59,9 +61,10 @@ func TestRun_LayoutFiles(t *testing.T) {
 	for name, tc := range map[string]struct {
 		dest, args, want string
 	}{
+		"default":           {"out", "", objects},
 		"structured":        {"out", "--layout=structured", structured},
 		"per-object":        {"out", "--layout=per-object", objects},
-		"timoni default":    {"out", "--timoni", "config.cue cue.mod/module.cue resources.cue timoni.cue values.cue"},
+		"timoni default":    {"out", "--timoni", objects + " timoni.cue values.cue"},
 		"timoni structured": {"out.cue/", "--timoni --layout=structured", structured + " cue.mod/module.cue timoni.cue values.cue"},
 		"timoni per-object": {"out", "--timoni --layout=per-object", objects + " timoni.cue values.cue"},
 	} {
@@ -120,6 +123,8 @@ func TestRun_LayoutRejected(t *testing.T) {
 		args, dest, input string
 	}{
 		"unknown":           {"--layout=other", "out", twoDocs},
+		"default file":      {"", "out.cue", twoDocs},
+		"timoni file":       {"--timoni", "out.cue", twoDocs},
 		"single module":     {"--timoni --layout=single", "out", twoDocs},
 		"structured stdout": {"--layout=structured", "", twoDocs},
 		"per-object stdout": {"--layout=per-object", "", twoDocs},
@@ -135,14 +140,35 @@ func TestRun_LayoutRejected(t *testing.T) {
 			if tc.dest != "" {
 				args = append(args, "-o", filepath.Join(dir, tc.dest))
 			}
-			var stdout bytes.Buffer
-			if err := cmd.Run("dev", args, strings.NewReader(tc.input), &stdout, io.Discard); err == nil {
-				t.Error("want error")
+			var stdout, stderr bytes.Buffer
+			if err := cmd.Run("dev", args, strings.NewReader(tc.input), &stdout, &stderr); err == nil || stderr.Len() == 0 {
+				t.Errorf("want error and diagnostic, got %v, stderr: %q", err, stderr.String())
 			}
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 || stdout.Len() != 0 {
 				t.Errorf("want no output, got %v and %d stdout bytes: %v", entries, stdout.Len(), err)
 			}
 		})
+	}
+}
+
+func TestRun_InvalidLayoutWithoutInput(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for args, want := range map[string]string{
+		"--layout=other":                 "--layout other single structured per-object",
+		"--timoni --layout=single":       "--timoni single",
+		"--layout=structured -o app.cue": "--output",
+		"--layout=per-object -o -":       "--output",
+	} {
+		var stdout, stderr bytes.Buffer
+		err := cmd.Run("dev", strings.Fields(args), strings.NewReader(""), &stdout, &stderr)
+		if err == nil || stdout.Len() != 0 {
+			t.Errorf("%s: want error without stdout, got %v, stdout: %q", args, err, stdout.String())
+		}
+		for _, word := range strings.Fields(want) {
+			if !strings.Contains(stderr.String(), word) {
+				t.Errorf("%s: stderr lacks %q:\n%s", args, word, stderr.String())
+			}
+		}
 	}
 }
 
@@ -167,9 +193,10 @@ func TestRun_LayoutRejectsExcludedCUEFilenames(t *testing.T) {
 func TestRun_LayoutPreservesEdits(t *testing.T) {
 	dir := t.TempDir()
 	writeTree(t, dir, map[string]string{"configmap.app.cue": "// user edits"})
-	args := []string{"--layout=per-object", "-o", dir}
-	if err := cmd.Run("dev", args, strings.NewReader(twoDocs), io.Discard, io.Discard); err == nil {
-		t.Error("want error for existing output")
+	for _, args := range [][]string{{"-o", dir}, {"--timoni", "-o", dir}, {"--layout=per-object", "-o", dir}} {
+		if err := cmd.Run("dev", args, strings.NewReader(twoDocs), io.Discard, io.Discard); err == nil {
+			t.Errorf("%v: want error for existing output", args)
+		}
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, "configmap.app.cue")); err != nil || string(got) != "// user edits" {
 		t.Errorf("existing file changed or missing: %v", err)

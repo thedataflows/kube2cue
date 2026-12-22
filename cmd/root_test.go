@@ -41,7 +41,7 @@ const twoDocsJSON = `[
 
 func TestRun_StdinYAMLToStdoutCUE(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if err := cmd.Run("dev", nil, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
+	if err := cmd.Run("dev", []string{"--layout=single"}, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 	}
 	assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
@@ -103,7 +103,7 @@ func TestRun_FilesAndDirectoryToStdoutCUE(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if err := cmd.Run("dev", args, strings.NewReader(""), &stdout, &stderr); err != nil {
+			if err := cmd.Run("dev", append([]string{"--layout=single"}, args...), strings.NewReader(""), &stdout, &stderr); err != nil {
 				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 			}
 			assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)
@@ -130,7 +130,7 @@ func TestRun_SeveralRootsListsCandidates(t *testing.T) {
 		"overlay/kustomization.yaml": "resources: []\n",
 	})
 	var stdout, stderr bytes.Buffer
-	if err := cmd.Run("dev", []string{dir}, strings.NewReader(""), &stdout, &stderr); err == nil {
+	if err := cmd.Run("dev", []string{"--layout=single", dir}, strings.NewReader(""), &stdout, &stderr); err == nil {
 		t.Fatal("want error for several roots")
 	}
 	for _, root := range []string{filepath.Join(dir, "chart"), filepath.Join(dir, "overlay")} {
@@ -151,7 +151,7 @@ func TestRun_OutputPath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			var stdout, stderr bytes.Buffer
-			args := []string{"-o", filepath.Join(dir, tc.o) + strings.Repeat("/", strings.Count(tc.o, "/"))}
+			args := []string{"--layout=single", "-o", filepath.Join(dir, tc.o) + strings.Repeat("/", strings.Count(tc.o, "/"))}
 			if err := cmd.Run("dev", args, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
 				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 			}
@@ -177,7 +177,7 @@ func TestRun_OutputNotPublishedOnError(t *testing.T) {
 				writeTree(t, filepath.Dir(out), map[string]string{"out.cue": tc.keep})
 			}
 			var stderr bytes.Buffer
-			if err := cmd.Run("dev", []string{"-o", out}, strings.NewReader(tc.input), &bytes.Buffer{}, &stderr); err == nil {
+			if err := cmd.Run("dev", []string{"--layout=single", "-o", out}, strings.NewReader(tc.input), &bytes.Buffer{}, &stderr); err == nil {
 				t.Fatal("want error")
 			}
 			got, err := os.ReadFile(out)
@@ -195,17 +195,18 @@ func TestRun_OutputNotPublishedOnError(t *testing.T) {
 	}
 }
 
-func TestRun_TimoniRequiresOutputDirectory(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if err := cmd.Run("dev", []string{"--timoni"}, strings.NewReader(twoDocs), &stdout, &stderr); err == nil {
-		t.Fatal("want error")
-	}
-	if stdout.Len() != 0 {
-		t.Errorf("stdout = %q, want empty", stdout.String())
+func TestRun_DefaultLayoutRequiresOutputDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{nil, {"--timoni"}, {"-o", "-"}} {
+		var stdout, stderr bytes.Buffer
+		err := cmd.Run("dev", args, strings.NewReader(twoDocs), &stdout, &stderr)
+		if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--output") {
+			t.Errorf("%v: want an output directory error, got %v, stdout: %q, stderr: %q", args, err, stdout.String(), stderr.String())
+		}
 	}
 }
 func TestRun_TimoniWritesModuleDirectory(t *testing.T) {
-	want, err := convert.Generate([]convert.Source{{Path: "-", Data: []byte(twoDocs)}}, true)
+	want, err := convert.GenerateLayout([]convert.Source{{Path: "-", Data: []byte(twoDocs)}}, true, "per-object")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestHelp_exitsZero(t *testing.T) {
 func TestRun_GlobalFlags(t *testing.T) {
 	t.Setenv("LOG_FORMAT", "json")
 	var stdout, stderr bytes.Buffer
-	args := []string{"--log-level", "warn", "--no-color", "convert", "-"}
+	args := []string{"--log-level", "warn", "--no-color", "convert", "--layout=single", "-"}
 	if err := cmd.Run("dev", args, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 	}
@@ -254,7 +255,7 @@ func TestRun_GlobalFlags(t *testing.T) {
 
 func TestRun_LogFlagsWriteLogsToStderr(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	args := []string{"--log-level", "debug", "--log-format", "json", "-"}
+	args := []string{"--log-level", "debug", "--log-format", "json", "--layout=single", "-"}
 	if err := cmd.Run("dev", args, strings.NewReader(twoDocs), &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 	}
@@ -265,7 +266,7 @@ func TestRun_LogFlagsWriteLogsToStderr(t *testing.T) {
 }
 
 func TestRun_InvalidLogLevelFails(t *testing.T) {
-	if err := cmd.Run("dev", []string{"--log-level", "loud"}, strings.NewReader(twoDocs), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+	if err := cmd.Run("dev", []string{"--log-level", "loud", "--layout=single"}, strings.NewReader(twoDocs), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 		t.Fatal("want error")
 	}
 }
@@ -298,7 +299,7 @@ func TestRun_RendersChartAndKustomization(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if err := cmd.Run("dev", tc.args, strings.NewReader(""), &stdout, &stderr); err != nil {
+			if err := cmd.Run("dev", append([]string{"--layout=single"}, tc.args...), strings.NewReader(""), &stdout, &stderr); err != nil {
 				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 			}
 			assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), tc.want)
@@ -352,7 +353,7 @@ func TestRun_ParseErrorPrintsUsageOnStderr(t *testing.T) {
 
 func TestRun_ConversionErrorHasNoUsage(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if err := cmd.Run("dev", nil, strings.NewReader("kind: [\n"), &stdout, &stderr); err == nil {
+	if err := cmd.Run("dev", []string{"--layout=single"}, strings.NewReader("kind: [\n"), &stdout, &stderr); err == nil {
 		t.Fatal("want error")
 	}
 	if stdout.Len() != 0 || strings.Contains(stderr.String(), "Usage:") {
@@ -367,6 +368,9 @@ func TestHelp_groupsGenerateFlags(t *testing.T) {
 			t.Fatalf("%v: %v", args, err)
 		}
 		help := stdout.String()
+		if !strings.Contains(help, `--layout="per-object"`) || strings.Contains(help, "Default: stdout") {
+			t.Errorf("%v: help must show per-object as the default output layout:\n%s", args, help)
+		}
 		helm, kust := strings.Index(help, "\nHelm:\n"), strings.Index(help, "\nKustomize:\n")
 		if helm < 0 || kust < helm {
 			t.Fatalf("%v: help lacks Helm section before Kustomize section:\n%s", args, help)
@@ -403,10 +407,10 @@ func TestRun_KustomizeAllowExternal(t *testing.T) {
 	})
 	app := filepath.Join(dir, "app")
 	var stderr bytes.Buffer
-	if err := cmd.Run("dev", []string{app}, strings.NewReader(""), &bytes.Buffer{}, &stderr); err == nil {
+	if err := cmd.Run("dev", []string{"--layout=single", app}, strings.NewReader(""), &bytes.Buffer{}, &stderr); err == nil {
 		t.Fatal("want error for a patch outside the overlay without the flag")
 	}
-	for _, args := range [][]string{{"--kustomize-allow-external", app}, {"generate", "--kustomize-allow-external", app}} {
+	for _, args := range [][]string{{"--layout=single", "--kustomize-allow-external", app}, {"generate", "--layout=single", "--kustomize-allow-external", app}} {
 		var stdout bytes.Buffer
 		stderr.Reset()
 		if err := cmd.Run("dev", args, strings.NewReader(""), &stdout, &stderr); err != nil {
@@ -461,7 +465,7 @@ func TestRun_ReadsPipe(t *testing.T) {
 		_ = w.Close()
 	}()
 	var stdout, stderr bytes.Buffer
-	if err := cmd.Run("dev", nil, r, &stdout, &stderr); err != nil {
+	if err := cmd.Run("dev", []string{"--layout=single"}, r, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
 	}
 	assertResources(t, writeFile(t, "resources.cue", stdout.Bytes()), twoDocsJSON)

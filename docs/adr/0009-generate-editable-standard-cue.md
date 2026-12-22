@@ -30,16 +30,19 @@ in `values` with overridable CUE defaults. Use them to produce a concrete
 `resources` list. The [Timoni module](0010-generate-a-timoni-module.md) uses
 the same settings and ordered objects.
 
-The command is `kube2cue [generate] [<paths> ...] [flags]`. `generate` is the
+The command is `kube2cue [generate] [flags] [<paths> ...]`. `generate` is the
 default command. `convert` is an alias. Put flags before paths. With no path,
 read piped input. If stdin is a terminal or the pipe is empty, show help on
 stderr without waiting for input. See
 [input selection](0002-select-input-roots-before-rendering.md).
 
-Write to stdout by default. Use `-o` or `--output` for a file or a package
-directory. A trailing `/` requests a new directory. For a directory, write
-`resources.cue`. To export only the list from a file named `app.cue`, run
-`cue export app.cue -e resources`.
+The CLI uses the [per-object layout](0014-select-the-output-layout-with-a-strategy.md)
+by default. Use `-o DIR` or `--output=DIR` to name a new package directory.
+Run `cue export . -e resources` in that directory to export only the list.
+
+Use `--layout=single` for stdout or `--layout=single -o app.cue` for a
+file. With this layout, if `-o` names an existing directory or a new path
+ending in `/`, write `resources.cue` in that directory.
 
 Check stdin, multiple documents, files and directories. Compare the exported
 JSON with the expected objects for a custom resource, a `v1/List`, quoted
@@ -54,7 +57,7 @@ scalars and explicit nulls.
 
 **Negative.**
 
-- Exporting the entire file includes the settings. Consumers that need only
+- Exporting the entire package includes the settings. Consumers that need only
   Kubernetes objects must select `resources`.
 
 ## Alternatives Considered

@@ -34,8 +34,8 @@ resource.
 
 The standard CUE layouts place these declarations as follows:
 
-- Omitting `--layout` or using `--layout=single` keeps the one-file
-  output with typed defaults. Neither adds a closed `#Config`.
+- `--layout=single` writes one file with typed defaults and no closed
+  `#Config`.
 - `structured` uses one root package. `config.cue` sets overridable defaults
   in `values` and validates them with a closed `#Config`. `definitions.cue`
   holds reusable templates. `resources.cue` binds each instance to its
@@ -71,7 +71,7 @@ For [Timoni](0010-generate-a-timoni-module.md), keep concrete values in
 `values.cue`. Use Timoni to apply overrides. Keep `#Config` in `config.cue`,
 the workflow in `timoni.cue` and module metadata in `cue.mod/module.cue`.
 The `structured` and `per-object` layouts separate templates and instances
-as in standard CUE. Without `--layout`, keep the templates in `resources.cue`.
+as in standard CUE. The CLI defaults to `per-object` for both targets.
 
 ## Consequences
 

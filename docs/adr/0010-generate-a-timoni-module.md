@@ -37,7 +37,9 @@ The module contains:
   in `cue.mod/module.cue`.
 - [Concrete defaults](https://github.com/stefanprodan/timoni/blob/v0.38.0/examples/minimal/values.cue)
   in `values.cue` and the configuration schema in `config.cue`.
-- Resource templates in `resources.cue`.
+- The ordered list in `resources.cue`. The CLI uses the
+  [per-object layout](0014-select-the-output-layout-with-a-strategy.md) by
+  default, with one file per instance and one definition file per kind.
 - The root workflow in `timoni.cue`. It connects `values` to
   `timoni.instance.config` and supplies the ordered resource list to
   `timoni.apply.app` under

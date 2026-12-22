@@ -234,7 +234,7 @@ ref helm "$OUT/helm.yaml"
 # `cue export -e resources` with the reference.
 to_cue() {
 	local name=$1 path=$2; shift 2
-	PATH= "$TMP/kube2cue" "$@" "$path" > "$OUT/$name.cue" &&
+	PATH= "$TMP/kube2cue" --layout=single "$@" "$path" > "$OUT/$name.cue" &&
 	check_cue "$name" "$OUT/$name.cue"
 }
 check_cue() {
@@ -344,5 +344,8 @@ for layout in structured per-object; do
 	pair "$layout Flux values -> cue" layout_cue "$layout" kustomize "$FIX/kustomize/overlays/prod"
 	pair "$layout Flux values -> timoni" layout_timoni "$layout" kustomize "$FIX/kustomize/overlays/prod"
 done
+pair "default plain -> cue" env PATH= "$TMP/kube2cue" -o "$OUT/plain-default" "$FIX/plain"
+pair "default cue layout" diff -ru "$OUT/per-object-plain" "$OUT/plain-default"
+pair "default timoni layout" diff -ru "$OUT/per-object-plain-mod" "$OUT/plain-mod"
 [ "$fail" = 0 ] && echo "acceptance: all checks pass"
 exit "$fail"

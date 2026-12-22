@@ -18,11 +18,9 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 
 ## Context
 
-By default, standard CUE puts the resources in one file. Timoni puts them
-in `resources.cue`. With the
-[per-object layout](0014-select-the-output-layout-with-a-strategy.md), each
-instance still needs the root settings. Sorting by filename can change the
-order of the rendered objects.
+The CLI defaults to the [per-object layout](0014-select-the-output-layout-with-a-strategy.md)
+for both standard CUE and Timoni. Each instance needs the root settings.
+Sorting by filename can change the order of the rendered objects.
 
 ## Decision
 
