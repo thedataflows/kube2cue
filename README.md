@@ -226,12 +226,13 @@ shop/                       objects/
 Instance filenames:
 
 - Lowercase kind, a dot and the full rendered name, with any Kustomize hash: `configmap.web-config-k7t8m9.cue`.
-- On a name collision, kube2cue adds the namespace, then the API group if needed: `deployment.web-dev.cue`.
+- In the filename, each character of the name outside ASCII letters, digits, dots, underscores and hyphens becomes one underscore. The object keeps its full rendered name. A ClusterRole `cert-manager-controller-approve:cert-manager-io` uses `clusterrole.cert-manager-controller-approve_cert-manager-io.cue`. kube2cue rejects a name with `/` or `\`.
+- On a filename collision, kube2cue adds the namespace, then the API group if needed: `deployment.web-dev.cue`.
 - Unnamed objects use their one-based render position: `deployment.1.cue`.
 
 Filename limits for `per-object` (`--layout=structured` does not have them):
 
-- The kind, name, namespace (if supplied), API group and version must each start with an ASCII letter or digit and contain only ASCII letters, digits, dots, underscores and hyphens.
+- The kind, namespace (if supplied), API group and version must each start with an ASCII letter or digit and contain only ASCII letters, digits, dots, underscores and hyphens.
 - kube2cue rejects `*_test.cue` and `*_tool.cue`, because CUE skips them in normal packages.
 - It rejects an instance filename longer than 255 bytes before it writes output.
 

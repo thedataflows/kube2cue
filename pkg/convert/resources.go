@@ -133,7 +133,10 @@ func instanceFields(stems []string) map[string]string {
 	return fields
 }
 
-var fileComponent = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var (
+	fileComponent  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	unsafeNameChar = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+)
 
 const fileNameLimit = 255
 
@@ -152,15 +155,15 @@ func instanceStems(ids []objectID) ([]string, error) {
 		}
 		group, version, grouped := strings.Cut(id.APIVersion, "/")
 		kind := strings.ToLower(id.Kind)
-		base := kind + "." + name
-		if !fileComponent.MatchString(id.Kind) || !fileComponent.MatchString(name) ||
+		if !fileComponent.MatchString(id.Kind) || strings.ContainsAny(name, `/\`) ||
 			id.Metadata.Namespace != "" && !fileComponent.MatchString(id.Metadata.Namespace) ||
 			!fileComponent.MatchString(group) || grouped && !fileComponent.MatchString(version) {
-			return nil, fmt.Errorf("resource %d: unsafe filename component for %q", i+1, base+".cue")
+			return nil, fmt.Errorf("resource %d: unsafe filename component for %q", i+1, kind+"."+name+".cue")
 		}
 		if cueSkips(kind) {
 			return nil, fmt.Errorf("CUE ignores definitions/%s.cue in normal packages", kind)
 		}
+		base := kind + "." + unsafeNameChar.ReplaceAllLiteralString(name, "_")
 		stems[i] = base
 		byName[base]++
 		byNamespace[[2]string{base, id.Metadata.Namespace}]++

@@ -208,6 +208,31 @@ func TestGenerateLayout_ListItems(t *testing.T) {
 	})
 }
 
+func TestGenerateLayout_SubstitutedFileName(t *testing.T) {
+	const role = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: 'cert-manager-controller-approve:cert-manager-io'}\n"
+	for _, tt := range []struct{ name, in, file string }{
+		{"role", role, "clusterrole.cert-manager-controller-approve_cert-manager-io.cue"},
+		{"each character", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ':a:é b'}\n", "configmap._a___b.cue"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v, files := loadLayout(t, "per-object", tt.in)
+			if files[tt.file] == nil {
+				t.Errorf("missing %s", tt.file)
+			}
+			if got := layoutResources(t, v); !reflect.DeepEqual(got, yamlJSON(t, tt.in)) {
+				t.Errorf("object changed: %v", got)
+			}
+		})
+	}
+	t.Run("collision", func(t *testing.T) {
+		const input = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: 'a:b'}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a_b}\n"
+		files, err := convert.GenerateLayout([]convert.Source{{Path: "in.yaml", Data: []byte(input)}}, false, "per-object")
+		if err == nil || !strings.Contains(err.Error(), "filename collision: configmap.a_b.cue") || files != nil {
+			t.Fatalf("want a configmap.a_b.cue collision and no files, got %v and %d files", err, len(files))
+		}
+	})
+}
+
 func dnsName(n int) string {
 	var labels []string
 	for n > 0 {
