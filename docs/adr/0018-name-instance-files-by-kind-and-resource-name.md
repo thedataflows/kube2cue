@@ -21,6 +21,8 @@ tags: [kube2cue, kubernetes, cue, timoni, layout]
 With `--layout=per-object`, a Service and a Deployment may both
 be named `shop-api`. Two Deployments in different namespaces may also have
 that name. Users need to find an instance by the name in the render.
+Some Kubernetes names contain characters that a filesystem does not allow.
+For example, Windows does not allow `:` in a filename.
 
 ## Decision
 
@@ -35,8 +37,15 @@ For example, `shop-api` and `shop-worker` use `deployment.shop-api.cue` and
 `definitions/deployment.cue`. A ConfigMap named `web-config-k7t8m9` uses
 `configmap.web-config-k7t8m9.cue`, not `configmap.web-config.cue`.
 
-For colliding paths, append the supplied namespace before `.cue`, then the
-API group if needed. For example, use `deployment.shop-api-dev.cue` and
+Reject names that contain a slash or backslash. In the filename only, keep ASCII
+letters, digits, dots, underscores and hyphens. Replace each other character
+with one underscore. Keep `metadata.name` unchanged in the object.
+For example, the ClusterRole `cert-manager-controller-approve:cert-manager-io`
+uses `clusterrole.cert-manager-controller-approve_cert-manager-io.cue`.
+
+Check for collisions after replacement. For example, `a:b` and `a_b` both
+become `a_b`. If paths collide, append the supplied namespace before `.cue`,
+then the API group if needed. Use `deployment.shop-api-dev.cue` and
 `deployment.shop-api-prod.cue`. Distinguish an absent namespace from any
 supplied namespace. For an unnamed resource, use its position in the
 [ordered list](0005-keep-one-ordered-list-of-kubernetes-objects.md).
