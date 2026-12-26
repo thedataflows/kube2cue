@@ -20,25 +20,3 @@ helm = '4.3'
 kustomize = '5.8'
 ## https://github.com/jqlang/jq/releases
 jq = '1.8'
-
-
-## Snapshot output goes to tmp/dist; .goreleaser.yml keeps dist/ for real releases.
-[tasks."build"]
-run = [
-    "goreleaser build --clean --snapshot --single-target"
-]
-
-[tasks."test"]
-run = [
-    "mkdir -p tmp && TMPDIR=\"$PWD/tmp\" go test -race ./..."
-]
-
-[tasks."acceptance"]
-run = [
-    "test/acceptance.sh"
-]
-
-[tasks."lint"]
-run = [
-    "mkdir -p tmp && export TMPDIR=\"$PWD/tmp\" && golangci-lint run ./... && gosec -exclude-dir=tmp -exclude=G301,G302,G304,G306,G204,G703,G108 ./..."
-]

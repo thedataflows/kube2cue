@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+#MISE description="Run Go tests with the race detector"
+mkdir -p tmp && TMPDIR="$PWD/tmp" go test -race ./... "$@"

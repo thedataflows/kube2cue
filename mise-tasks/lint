@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+#MISE description="Run golangci-lint and gosec"
+mkdir -p tmp && export TMPDIR="$PWD/tmp" && golangci-lint run ./... && gosec -exclude-dir=tmp -exclude=G301,G302,G304,G306,G204,G703,G108 ./... "$@"

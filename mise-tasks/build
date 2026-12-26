@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+#MISE description="Build a snapshot binary for this platform"
+goreleaser build --clean --snapshot --single-target "$@"

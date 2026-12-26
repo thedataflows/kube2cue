@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+#MISE description="Run the acceptance tests"
+test/acceptance.sh "$@"
